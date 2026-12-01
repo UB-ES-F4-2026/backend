@@ -24,7 +24,7 @@ OPPORTUNITY_KEYS = {
     "description",
     "location",
     "cover_image_url",
-    "images",
+    "images", "saved",
     "target_amount_cents",
     "committed_cents",
     "deadline",
