@@ -1,7 +1,8 @@
 """Base comuna per comprometre saldo en una oportunitat.
 
 Les rutes que comprometen una aportació o una inversió, i la creació d'una
-oportunitat amb aportació inicial, fan servir `reserve_funds`. Cap funció
+oportunitat amb aportació inicial, fan servir `reserve_funds`; la retirada d'un
+compromís fa el camí invers amb `release_funds`. Cap funció
 d'aquest mòdul fa `commit()`: la transacció és de qui les crida, que també
 tradueix les excepcions a la resposta HTTP que li correspongui.
 """
@@ -15,6 +16,7 @@ from app.core.funding import FundingStatus, funding_status
 from app.core.wallet import lock_wallet
 from app.models.commitment import Commitment
 from app.models.opportunity import Opportunity
+from app.models.wallet import Wallet
 
 
 class CommitmentError(Exception):
@@ -54,6 +56,31 @@ class BelowMinimumContribution(CommitmentError):
         self.minimum_cents = minimum_cents
 
 
+class CommitmentNotFound(CommitmentError):
+    def __init__(self, commitment_id: int) -> None:
+        super().__init__(f"Commitment {commitment_id} not found")
+        self.commitment_id = commitment_id
+
+
+class CommitmentAlreadyRetired(CommitmentError):
+    def __init__(self, commitment_id: int) -> None:
+        super().__init__(f"Commitment {commitment_id} is already retired")
+        self.commitment_id = commitment_id
+
+
+class InitialContributionNotRetirable(CommitmentError):
+    def __init__(self, commitment_id: int) -> None:
+        super().__init__(f"Commitment {commitment_id} is the promoter's initial contribution")
+        self.commitment_id = commitment_id
+
+
+class CommitmentNotRetirable(CommitmentError):
+    def __init__(self, commitment_id: int, status: FundingStatus) -> None:
+        super().__init__(f"Commitment {commitment_id} can no longer be retired ({status.value})")
+        self.commitment_id = commitment_id
+        self.status = status
+
+
 def ensure_in_funding(opportunity: Opportunity, now: datetime) -> None:
     """Comprova que l'oportunitat admet aportacions dels usuaris en aquest moment.
 
@@ -80,6 +107,34 @@ def ensure_minimum_contribution(opportunity: Opportunity, amount_cents: int) -> 
     required_cents = min(minimum_cents, remaining_cents)
     if amount_cents < required_cents:
         raise BelowMinimumContribution(amount_cents, required_cents)
+
+
+def ensure_retirable(commitment: Commitment, opportunity: Opportunity, now: datetime) -> None:
+    """Comprova que l'usuari pot retirar el compromís en aquest moment.
+
+    Només es pot retirar mentre l'oportunitat està en finançament: publicada,
+    sense tancament anticipat, abans del termini i sense haver assolit
+    l'objectiu. L'aportació inicial de l'entitat promotora no es pot retirar
+    mai, i un compromís ja retirat no es retira dues vegades. Per decidir-ho
+    amb dades fiables, cal cridar-la sobre l'oportunitat que retorna
+    `lock_opportunity` i el compromís bloquejat.
+    """
+    if commitment.retired_at is not None:
+        raise CommitmentAlreadyRetired(commitment.id)
+    if commitment.is_initial:
+        raise InitialContributionNotRetirable(commitment.id)
+    status = funding_status(opportunity, now)
+    if status != FundingStatus.IN_FUNDING:
+        raise CommitmentNotRetirable(commitment.id, status)
+
+
+def is_retirable(commitment: Commitment, opportunity: Opportunity, now: datetime) -> bool:
+    """Indicador de «Mis inversiones»: el mateix criteri que `ensure_retirable`."""
+    try:
+        ensure_retirable(commitment, opportunity, now)
+    except CommitmentError:
+        return False
+    return True
 
 
 def estimated_equity_percent(
@@ -115,7 +170,12 @@ def lock_opportunity(db: Session, opportunity_id: int) -> Opportunity:
 
 
 def reserve_funds(
-    db: Session, *, user_id: int, opportunity_id: int, amount_cents: int
+    db: Session,
+    *,
+    user_id: int,
+    opportunity_id: int,
+    amount_cents: int,
+    is_initial: bool = False,
 ) -> Commitment:
     """Traspassa `amount_cents` del saldo disponible al compromès i el registra.
 
@@ -127,7 +187,8 @@ def reserve_funds(
     Només valida el que és cert per a qualsevol reserva. L'estat, el termini,
     l'import mínim i el tipus d'oportunitat són responsabilitat de qui la crida.
     Una oportunitat creada a la mateixa transacció ha d'haver passat per
-    `flush()` abans.
+    `flush()` abans. `is_initial` marca l'aportació inicial de l'entitat
+    promotora, que després no es podrà retirar.
 
     Llança `OpportunityNotFound`, `ExceedsRemainingCapital` o
     `InsufficientFunds` sense haver modificat res. Els bloquejos es mantenen
@@ -151,8 +212,54 @@ def reserve_funds(
     wallet.committed_cents += amount_cents
     opportunity.committed_cents += amount_cents
     commitment = Commitment(
-        user_id=user_id, opportunity_id=opportunity_id, amount_cents=amount_cents
+        user_id=user_id,
+        opportunity_id=opportunity_id,
+        amount_cents=amount_cents,
+        is_initial=is_initial,
     )
     db.add(commitment)
     db.flush()
     return commitment
+
+
+def release_funds(
+    db: Session, *, user_id: int, opportunity_id: int, commitment_id: int, now: datetime
+) -> tuple[Commitment, Opportunity, Wallet]:
+    """Retira un compromís de l'usuari: torna l'import del saldo compromès al disponible.
+
+    Dins la transacció de qui la crida: bloqueja l'oportunitat, el wallet i el
+    compromís, en aquest ordre (el mateix que `reserve_funds`, perquè una
+    reserva i una retirada simultànies no s'esperin entre si). Valida la
+    retirada amb `ensure_retirable` i actualitza compromís, saldo i capital
+    compromès de l'oportunitat. Si qui la crida no fa `commit()`, no queda cap
+    dels tres canvis.
+
+    Un compromís d'un altre usuari o d'una altra oportunitat no existeix per a
+    qui la crida: llança `CommitmentNotFound`, igual que si no existís. Dues
+    retirades simultànies del mateix compromís s'esperen a l'oportunitat, i la
+    segona el troba ja retirat (`CommitmentAlreadyRetired`): l'import no es
+    torna a abonar. Llança les excepcions sense haver modificat res.
+    """
+    opportunity = lock_opportunity(db, opportunity_id)
+    wallet = lock_wallet(db, user_id)
+    commitment = db.scalar(
+        select(Commitment)
+        .where(
+            Commitment.id == commitment_id,
+            Commitment.opportunity_id == opportunity_id,
+            Commitment.user_id == user_id,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    # Sense wallet no hi pot haver cap compromís seu: tot compromís en descompta saldo.
+    if commitment is None or wallet is None:
+        raise CommitmentNotFound(commitment_id)
+    ensure_retirable(commitment, opportunity, now)
+
+    wallet.committed_cents -= commitment.amount_cents
+    wallet.available_cents += commitment.amount_cents
+    opportunity.committed_cents -= commitment.amount_cents
+    commitment.retired_at = now
+    db.flush()
+    return commitment, opportunity, wallet

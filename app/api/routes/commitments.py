@@ -1,4 +1,4 @@
-"""Comprometre saldo en una oportunitat en finançament i consultar els compromisos propis."""
+"""Comprometre saldo en una oportunitat en finançament, retirar-lo i consultar els compromisos propis."""
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -9,13 +9,19 @@ from sqlalchemy.orm import joinedload
 from app.api.deps import CurrentUser, DbSession
 from app.core.commitments import (
     BelowMinimumContribution,
+    CommitmentAlreadyRetired,
     CommitmentError,
+    CommitmentNotFound,
+    CommitmentNotRetirable,
+    InitialContributionNotRetirable,
     InsufficientFunds,
     OpportunityNotFound,
     ensure_in_funding,
     ensure_minimum_contribution,
     estimated_equity_percent,
+    is_retirable,
     lock_opportunity,
+    release_funds,
     reserve_funds,
 )
 from app.core.funding import FundingStatus, funding_status
@@ -28,6 +34,8 @@ from app.schemas.commitment import (
     CommitmentRead,
     CommitmentResultRead,
     OpportunityFundingRead,
+    RetireCommitmentResultRead,
+    RetiredCommitmentRead,
     UserCommitmentRead,
     UserCommitmentsRead,
     UserCommitmentsSummaryRead,
@@ -42,6 +50,10 @@ NOT_AVAILABLE = "Opportunity not available"
 BELOW_MINIMUM = "Amount below the minimum contribution"
 INSUFFICIENT_FUNDS = "Insufficient funds"
 NOT_ACCEPTED = "Opportunity no longer accepts this contribution"
+COMMITMENT_NOT_FOUND = "Commitment not found"
+ALREADY_RETIRED = "Commitment already retired"
+INITIAL_NOT_RETIRABLE = "Initial contribution cannot be retired"
+NOT_RETIRABLE = "Commitment can no longer be retired"
 
 
 def is_public(opportunity: Opportunity) -> bool:
@@ -73,6 +85,15 @@ def to_http_error(error: CommitmentError) -> HTTPException:
         return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, BELOW_MINIMUM)
     if isinstance(error, InsufficientFunds):
         return HTTPException(status.HTTP_409_CONFLICT, INSUFFICIENT_FUNDS)
+    # Un compromís d'un altre usuari tampoc existeix: no se'n revela l'existència.
+    if isinstance(error, CommitmentNotFound):
+        return HTTPException(status.HTTP_404_NOT_FOUND, COMMITMENT_NOT_FOUND)
+    if isinstance(error, CommitmentAlreadyRetired):
+        return HTTPException(status.HTTP_409_CONFLICT, ALREADY_RETIRED)
+    if isinstance(error, InitialContributionNotRetirable):
+        return HTTPException(status.HTTP_409_CONFLICT, INITIAL_NOT_RETIRABLE)
+    if isinstance(error, CommitmentNotRetirable):
+        return HTTPException(status.HTTP_409_CONFLICT, NOT_RETIRABLE)
     # Ja no està en finançament o no li queda prou capital pendent.
     return HTTPException(status.HTTP_409_CONFLICT, NOT_ACCEPTED)
 
@@ -134,6 +155,58 @@ def commit_contribution(
     return result
 
 
+@router.post(
+    "/{opportunity_id}/commitments/{commitment_id}/retire",
+    response_model=RetireCommitmentResultRead,
+)
+def retire_commitment(
+    opportunity_id: int,
+    commitment_id: int,
+    current_user: CurrentUser,
+    db: DbSession,
+    response: Response,
+) -> RetireCommitmentResultRead:
+    """Retira un compromís de l'usuari autenticat abans del tancament de l'oportunitat.
+
+    L'import torna del saldo compromès al disponible i deixa de comptar al
+    capital de l'oportunitat, tot en una sola transacció i amb l'oportunitat,
+    el wallet i el compromís bloquejats. El compromís no s'esborra: queda
+    marcat com a retirat.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    now = datetime.now(UTC)
+    try:
+        commitment, opportunity, wallet = release_funds(
+            db,
+            user_id=current_user.id,
+            opportunity_id=opportunity_id,
+            commitment_id=commitment_id,
+            now=now,
+        )
+    except CommitmentError as error:
+        # No s'ha modificat res; el rollback allibera els bloquejos.
+        db.rollback()
+        raise to_http_error(error) from None
+
+    result = RetireCommitmentResultRead(
+        commitment=RetiredCommitmentRead(
+            id=commitment.id,
+            opportunity_id=commitment.opportunity_id,
+            amount_cents=commitment.amount_cents,
+            created_at=commitment.created_at,
+            estimated_equity=estimated_equity(opportunity, commitment.amount_cents),
+            retired_at=now,
+        ),
+        opportunity=OpportunityFundingRead.model_validate(opportunity),
+        wallet=BalanceRead(
+            available_cents=wallet.available_cents,
+            committed_cents=wallet.committed_cents,
+        ),
+    )
+    db.commit()
+    return result
+
+
 @me_router.get("", response_model=UserCommitmentsRead)
 def get_my_commitments(
     current_user: CurrentUser,
@@ -144,13 +217,14 @@ def get_my_commitments(
 
     Cada compromís es llista per separat, amb l'estat i el progrés que
     l'oportunitat té ara. Inclou les aportacions inicials a oportunitats pròpies
-    pendents de revisió, que compten al total però no tenen detall públic.
+    pendents de revisió, que compten al total però no tenen detall públic. Els
+    compromisos retirats ja no hi són.
     """
     response.headers["Cache-Control"] = "no-store"
     rows = db.execute(
         select(Commitment, Opportunity)
         .join(Opportunity, Opportunity.id == Commitment.opportunity_id)
-        .where(Commitment.user_id == current_user.id)
+        .where(Commitment.user_id == current_user.id, Commitment.retired_at.is_(None))
         # Les dades de tipus decideixen si té detall públic i la participació estimada.
         .options(joinedload(Opportunity.real_estate), joinedload(Opportunity.business))
         .order_by(Commitment.created_at.desc(), Commitment.id.desc())
@@ -163,6 +237,7 @@ def get_my_commitments(
             amount_cents=commitment.amount_cents,
             created_at=commitment.created_at,
             estimated_equity=estimated_equity(opportunity, commitment.amount_cents),
+            can_retire=is_retirable(commitment, opportunity, now),
             opportunity=CommitmentOpportunityRead(
                 id=opportunity.id,
                 title=opportunity.title,
