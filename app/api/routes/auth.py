@@ -16,7 +16,7 @@ from app.models.promoting_entity import PromotingEntity
 from app.models.session import UserSession
 from app.models.user import User
 from app.models.wallet import Wallet
-from app.schemas.auth import LoginRequest, RegisterRequest, UserRead
+from app.schemas.auth import LoginRequest, RegisterRequest, UserMeRead, UserRead
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -94,6 +94,6 @@ def logout(
     )
 
 
-@router.get("/me", response_model=UserRead)
+@router.get("/me", response_model=UserMeRead)
 def me(user: CurrentUser) -> User:
     return user
