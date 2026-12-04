@@ -40,14 +40,21 @@ jobs:
       - name: Build isolated test image
         run: docker build --tag backend-ci .
       - name: Run unit tests with branch coverage
+        id: unit
         run: |
           docker create --name backend-unit-coverage --entrypoint sh \
             --env POSTGRES_DB=fintech_unit --env POSTGRES_USER=fintech_unit \
             --env POSTGRES_PASSWORD=unit_disposable_password --env DB_HOST=127.0.0.1 --env DB_PORT=5432 backend-ci \
             -c "COVERAGE_FILE=/tmp/.coverage coverage run --branch --source=app.core,app.schemas,app.model_registry -m unittest discover -s tests -p 'test_name_search.py' -v && COVERAGE_FILE=/tmp/.coverage coverage run --branch --append -m unittest discover -s tests -p 'test_*_unit.py' -v && COVERAGE_FILE=/tmp/.coverage coverage report -m && COVERAGE_FILE=/tmp/.coverage coverage xml -o /tmp/coverage.xml"
-          docker start -a backend-unit-coverage
+          set -o pipefail
+          docker start -a backend-unit-coverage 2>&1 | tee "$RUNNER_TEMP/tests.log"
           docker cp backend-unit-coverage:/tmp/coverage.xml coverage-backend.xml
-      - name: Upload backend coverage report
+      - name: Resum de proves (Unitàries)
+        if: always()
+        env:
+          TEST_OUTCOME: ${{ steps.unit.outcome }}
+        run: python3 scripts/test_summary.py "Unitàries" "$RUNNER_TEMP/tests.log" coverage-backend.xml >> "$GITHUB_STEP_SUMMARY"
+      - name: Publica l'informe de cobertura
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: backend-unit-coverage
@@ -68,9 +75,17 @@ jobs:
       - name: Build and start isolated services
         run: docker compose -f compose.ci.yaml up --build --wait --wait-timeout 180
       - name: Run backend integration tests
+        id: integration
         # Ordre aleatori amb llavor visible: una prova que depèn d'una altra falla aquí,
         # i el mateix TEST_ORDER_SEED la reprodueix en local.
-        run: docker compose -f compose.ci.yaml exec -T -e TEST_ORDER_SEED="$GITHUB_RUN_ID" backend python tests/run_integration.py
+        run: |
+          set -o pipefail
+          docker compose -f compose.ci.yaml exec -T -e TEST_ORDER_SEED="$GITHUB_RUN_ID" backend python tests/run_integration.py 2>&1 | tee "$RUNNER_TEMP/tests.log"
+      - name: Resum de proves (Integració)
+        if: always()
+        env:
+          TEST_OUTCOME: ${{ steps.integration.outcome }}
+        run: python3 scripts/test_summary.py "Integració" "$RUNNER_TEMP/tests.log" >> "$GITHUB_STEP_SUMMARY"
       - name: Show service logs on failure
         if: failure()
         run: docker compose -f compose.ci.yaml logs --no-color
@@ -95,7 +110,15 @@ jobs:
       - name: Build production image and migrate isolated database
         run: docker compose -f compose.production-ci.yaml up --build --wait --wait-timeout 180
       - name: Run tests against production backend
-        run: docker compose -f compose.production-ci.yaml exec -T backend python -m unittest discover -s tests -v
+        id: production
+        run: |
+          set -o pipefail
+          docker compose -f compose.production-ci.yaml exec -T backend python -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/tests.log"
+      - name: Resum de proves (Producció)
+        if: always()
+        env:
+          TEST_OUTCOME: ${{ steps.production.outcome }}
+        run: python3 scripts/test_summary.py "Producció" "$RUNNER_TEMP/tests.log" >> "$GITHUB_STEP_SUMMARY"
       - name: Show logs on failure
         if: failure()
         run: docker compose -f compose.production-ci.yaml logs --no-color
