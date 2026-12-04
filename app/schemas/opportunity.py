@@ -37,6 +37,7 @@ class OpportunityRead(BaseModel):
     description: str
     location: str
     cover_image_url: str | None
+    saved: bool = False
     images: list[OpportunityImageRead] = Field(default_factory=list)
     target_amount_cents: int
     committed_cents: int
@@ -197,6 +198,7 @@ class RealEstateOpportunityDetailRead(BaseModel):
     description: str
     location: str
     cover_image_url: str | None
+    saved: bool = False
     images: list[OpportunityImageRead] = Field(default_factory=list)
     target_amount_cents: int
     committed_cents: int
@@ -233,6 +235,7 @@ class BusinessOpportunityDetailRead(BaseModel):
     description: str
     location: str
     cover_image_url: str | None
+    saved: bool = False
     images: list[OpportunityImageRead] = Field(default_factory=list)
     target_amount_cents: int
     committed_cents: int
