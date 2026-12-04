@@ -53,8 +53,8 @@ jobs:
         if: always()
         env:
           TEST_OUTCOME: ${{ steps.unit.outcome }}
-        run: python3 scripts/test_summary.py "Unitàries" "$RUNNER_TEMP/tests.log" >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload backend coverage report
+        run: python3 scripts/test_summary.py "Unitàries" "$RUNNER_TEMP/tests.log" coverage-backend.xml >> "$GITHUB_STEP_SUMMARY"
+      - name: Publica l'informe de cobertura
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: backend-unit-coverage
