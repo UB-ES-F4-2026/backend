@@ -174,14 +174,12 @@ def retire_commitment(
     marcat com a retirat.
     """
     response.headers["Cache-Control"] = "no-store"
-    now = datetime.now(UTC)
     try:
         commitment, opportunity, wallet = release_funds(
             db,
             user_id=current_user.id,
             opportunity_id=opportunity_id,
             commitment_id=commitment_id,
-            now=now,
         )
     except CommitmentError as error:
         # No s'ha modificat res; el rollback allibera els bloquejos.
@@ -195,7 +193,7 @@ def retire_commitment(
             amount_cents=commitment.amount_cents,
             created_at=commitment.created_at,
             estimated_equity=estimated_equity(opportunity, commitment.amount_cents),
-            retired_at=now,
+            retired_at=commitment.retired_at,
         ),
         opportunity=OpportunityFundingRead.model_validate(opportunity),
         wallet=BalanceRead(

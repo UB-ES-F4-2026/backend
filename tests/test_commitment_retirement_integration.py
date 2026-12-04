@@ -3,7 +3,9 @@
 Tot l'estat neix de les rutes reals (registre, ingrés signat, creació i compromís);
 només la publicació i els canvis d'estat de l'oportunitat es fan per ORM.
 """
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -14,6 +16,7 @@ from sqlalchemy import create_engine, text
 
 from integration_support import (
     COMMITMENT_NOT_AVAILABLE,
+    THREAD_TIMEOUT,
     UNAUTHORIZED,
     Actor,
     IntegrationTestCase,
@@ -417,6 +420,38 @@ class RetirementConcurrencyTest(RetirementTestCase):
         self.assertEqual(self.balances(investor.id), (60_000, 0))
         self.assertEqual(self.opportunity_committed(opportunity_id), 0)
 
+    def test_a_retirement_waiting_for_the_lock_past_the_deadline_is_rejected(self):
+        opportunity_id = self.create_opportunity(self.promoter, publish=True)["id"]
+        investor = self.new_actor(available_cents=60_000)
+        commitment_id = self.commit_ok(investor, opportunity_id, 40_000)
+        # Prou marge perquè la petició arribi al bloqueig abans que venci.
+        deadline = datetime.now(UTC) + timedelta(seconds=3)
+        self.update_opportunity(opportunity_id, deadline=deadline)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            # Una altra transacció reté l'oportunitat, com una operació que encara no ha acabat.
+            with self.isolated.connect() as connection:
+                connection.execute(
+                    text("SELECT id FROM opportunities WHERE id = :id FOR UPDATE"),
+                    {"id": opportunity_id},
+                )
+                pending = pool.submit(
+                    self.retire, investor, opportunity_id, commitment_id, self.new_client()
+                )
+                self.wait_until_blocked(1)
+                # La petició ha arribat abans del termini i hi segueix esperant quan venç.
+                self.assertLess(datetime.now(UTC), deadline)
+                while datetime.now(UTC) <= deadline:
+                    time.sleep(0.05)
+                self.assertFalse(pending.done())
+                connection.rollback()
+            response = pending.result(timeout=THREAD_TIMEOUT)
+
+        # Es valida amb l'hora de després d'obtenir els bloquejos, no la d'arribada.
+        self.assertEqual((response.status_code, response.json()), (409, NOT_RETIRABLE))
+        self.assert_nothing_changed(
+            investor, opportunity_id, commitment_id, (20_000, 40_000), 40_000
+        )
 
 
 class InitialContributionBackfillTest(unittest.TestCase):

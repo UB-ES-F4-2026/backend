@@ -6,7 +6,7 @@ compromís fa el camí invers amb `release_funds`. Cap funció
 d'aquest mòdul fa `commit()`: la transacció és de qui les crida, que també
 tradueix les excepcions a la resposta HTTP que li correspongui.
 """
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -223,7 +223,7 @@ def reserve_funds(
 
 
 def release_funds(
-    db: Session, *, user_id: int, opportunity_id: int, commitment_id: int, now: datetime
+    db: Session, *, user_id: int, opportunity_id: int, commitment_id: int
 ) -> tuple[Commitment, Opportunity, Wallet]:
     """Retira un compromís de l'usuari: torna l'import del saldo compromès al disponible.
 
@@ -232,7 +232,9 @@ def release_funds(
     reserva i una retirada simultànies no s'esperin entre si). Valida la
     retirada amb `ensure_retirable` i actualitza compromís, saldo i capital
     compromès de l'oportunitat. Si qui la crida no fa `commit()`, no queda cap
-    dels tres canvis.
+    dels tres canvis. Obté el moment actual amb `datetime.now(UTC)`, després de
+    bloquejar les entitats, per assegurar que no es produeix cap cas extrem de 
+    canvi d'estat entre la comprovació i la retirada.
 
     Un compromís d'un altre usuari o d'una altra oportunitat no existeix per a
     qui la crida: llança `CommitmentNotFound`, igual que si no existís. Dues
@@ -255,6 +257,8 @@ def release_funds(
     # Sense wallet no hi pot haver cap compromís seu: tot compromís en descompta saldo.
     if commitment is None or wallet is None:
         raise CommitmentNotFound(commitment_id)
+
+    now = datetime.now(UTC)
     ensure_retirable(commitment, opportunity, now)
 
     wallet.committed_cents -= commitment.amount_cents
