@@ -736,6 +736,13 @@ e2e_commitments = [
     (INVESTOR_EMAIL, "Piso en Girona", 10_000),
 ]
 
+# Compromisos que se crean y se retiran enseguida por la API: quedan guardados
+# con `retired_at` pero no cuentan en ningún saldo, capital ni «Mis inversiones».
+# Netos de cero, no cambian ninguna de las cifras esperadas de abajo.
+e2e_retired_commitments = [
+    (INVESTOR_EMAIL, "Piso en Girona", 20_000),
+]
+
 # Estado que debe quedar tras el seed; `verify_e2e_data` lo comprueba por la API.
 E2E_EXPECTED_WALLETS = {
     CAPITAL_EMAIL: (0, 93_630_000),
@@ -754,6 +761,9 @@ E2E_EXPECTED_INVESTMENTS_SUMMARY = {
     "commitments_count": 5,
     "in_funding_count": 3,
 }
+# Compromisos retirables en «Mis inversiones»: los de oportunidades en financiación,
+# salvo la aportación inicial de la entidad promotora, que nunca se puede retirar.
+E2E_EXPECTED_RETIRABLE_COUNT = {INVESTOR_EMAIL: 3, PORTFOLIO_PROMOTER_EMAIL: 0}
 E2E_EXPECTED_COMMITTED = {
     "Piso en Girona": 3_000_000,
     "Parcela Rústica Cadí": 0,
@@ -1157,6 +1167,22 @@ def commit_e2e_funds(client: httpx.Client, backend_url: str, block: dict) -> Non
         fail_unless(response, 201, f"Comprometer {amount_cents} céntimos en «{title}»")
     print(f"✅ Compromisos E2E creados: {len(e2e_commitments)}")
 
+    for email, title, amount_cents in e2e_retired_commitments:
+        opportunity_id = block["opportunity_ids"][title]
+        response = client.post(
+            f"{backend_url}/api/opportunities/{opportunity_id}/commitments",
+            json={"amount_cents": amount_cents},
+            headers=block["sessions"][email],
+        )
+        fail_unless(response, 201, f"Comprometer {amount_cents} céntimos en «{title}»")
+        commitment_id = response.json()["commitment"]["id"]
+        response = client.post(
+            f"{backend_url}/api/opportunities/{opportunity_id}/commitments/{commitment_id}/retire",
+            headers=block["sessions"][email],
+        )
+        fail_unless(response, 200, f"Retirar el compromiso {commitment_id} de «{title}»")
+    print(f"✅ Compromisos E2E retirados: {len(e2e_retired_commitments)}")
+
     now = datetime.now(UTC)
     # Vencida hace dos días; cerrada ahora mismo.
     moments = {"expired": now - timedelta(days=2), "closed": now, "rejected": None}
@@ -1210,6 +1236,13 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
     expect("Resumen de «Mis oportunidades»", portfolio["summary"], E2E_EXPECTED_PORTFOLIO_SUMMARY)
     investments = get("/api/me/commitments", INVESTOR_EMAIL)
     expect("Resumen de «Mis inversiones»", investments["summary"], E2E_EXPECTED_INVESTMENTS_SUMMARY)
+    for email, retirable in E2E_EXPECTED_RETIRABLE_COUNT.items():
+        commitments = get("/api/me/commitments", email)["commitments"]
+        expect(
+            f"Compromisos retirables de {email}",
+            sum(item["can_retire"] for item in commitments),
+            retirable,
+        )
 
     catalog = {item["title"]: item for item in get("/api/opportunities")}
     for title, committed in E2E_EXPECTED_COMMITTED.items():
