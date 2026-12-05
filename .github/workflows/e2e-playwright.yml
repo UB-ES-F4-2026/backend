@@ -6,6 +6,17 @@ on:
       - dev
       - 'release/**'
       - main
+  push:
+    branches:
+      - dev
+      - main
+      - 'release/**'
+
+# En un push cada execució té el seu propi grup: GitHub cancel·la l'execució en
+# espera d'un grup quan en arriba una de nova, i així no es perd cap commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -33,17 +44,30 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
+          PUSH_REF: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           repo=https://github.com/UB-ES-F4-2026/frontend.git
-          ref="$BASE_REF"
+          # En un push no hi ha base_ref: s'usa la branca del propi push.
+          ref="${BASE_REF:-$PUSH_REF}"
           if [[ "$BASE_REF" == main && ( "$HEAD_REF" == release/* || "$HEAD_REF" == hotfix/* ) ]] &&
              git ls-remote --exit-code --heads "$repo" "refs/heads/$HEAD_REF" >/dev/null; then
             ref="$HEAD_REF"
           fi
-          git ls-remote --exit-code --heads "$repo" "refs/heads/$ref" >/dev/null || {
-            echo "::error::El frontend no tiene la rama $ref. Créala desde la rama equivalente antes de abrir esta PR."
-            exit 1
-          }
+          if ! git ls-remote --exit-code --heads "$repo" "refs/heads/$ref" >/dev/null; then
+            if [[ "$EVENT_NAME" == pull_request ]]; then
+              echo "::error::El frontend no tiene la rama $ref. Créala desde la rama equivalente antes de abrir esta PR."
+              exit 1
+            fi
+            # En un push, les branques release dels dos repositoris es creen per separat:
+            # s'usa dev del frontend en lloc de fallar.
+            echo "::warning::El frontend no tiene la rama $ref (push a $ref); se usa dev."
+            ref=dev
+            git ls-remote --exit-code --heads "$repo" "refs/heads/$ref" >/dev/null || {
+              echo "::error::El frontend no tiene ni la rama $PUSH_REF ni dev."
+              exit 1
+            }
+          fi
           echo "E2E con el frontend de $ref"
           printf 'ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
 
@@ -143,9 +167,33 @@ jobs:
 
       # 8. Ejecutar tests exportando JSON y HTML
       - name: Run E2E Tests
+        id: e2e-tests
         run: |
           cd frontend
           PLAYWRIGHT_JSON_OUTPUT_NAME=playwright-report/results.json PLAYWRIGHT_BASE_URL=http://127.0.0.1:5173 npx playwright test --workers=1 --reporter=line,github,html,json
+
+      - name: Resum de proves (E2E)
+        if: always()
+        env:
+          # Si un pas previ falla, les proves no s'executen (outcome "skipped"):
+          # es deriva l'estat del job perquè la fallada real no quedi amagada.
+          TEST_OUTCOME: ${{ steps.e2e-tests.outcome != 'skipped' && steps.e2e-tests.outcome || (job.status == 'cancelled' && 'cancelled') || (job.status == 'failure' && 'failure') || 'skipped' }}
+          METRICS_FILE: metrics-e2e.json
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          HEAD_REF: ${{ github.head_ref || github.ref_name }}
+          PAIRED_REF: ${{ steps.frontend-ref.outputs.ref }}
+          REPORT_URL: ${{ github.event_name == 'pull_request' && format('https://f4-e2e-backend-pr-{0}.surge.sh', github.event.number) || '' }}
+        run: python3 backend/scripts/e2e_metrics.py frontend/playwright-report/results.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Pujar mètriques (E2E)
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-metrics-e2e
+          path: metrics-e2e.json
+          if-no-files-found: warn
 
       # 9. Subir el reporte a Surge (Solo si es una Pull Request)
       - name: Deploy Report to Surge
