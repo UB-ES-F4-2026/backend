@@ -276,6 +276,8 @@ class ListTest(PromoterOpportunitiesTestCase):
                 "committed_cents": 45_100_00,
                 "investors_count": 0,
                 "is_public": True,
+                # En finançament i sense aportacions d'altres inversors: es pot gestionar.
+                "can_manage": True,
             },
         )
 
@@ -416,7 +418,12 @@ class InvestorsCountTest(PromoterOpportunitiesTestCase):
                 "date_published",
                 "created_at",
                 "is_public",
+                "can_manage",
             },
+        )
+        # Amb inversors externs ja no es pot editar ni cancel·lar.
+        self.assertEqual(
+            [item["can_manage"] for item in body["opportunities"]], [False, False]
         )
         self.assertEqual(set(body), {"summary", "opportunities"})
         # Cap dada dels inversors a la resposta: ni identificadors ni correus.
