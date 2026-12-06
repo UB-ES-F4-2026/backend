@@ -43,6 +43,18 @@ class CommitmentResultRead(BaseModel):
     wallet: BalanceRead
 
 
+class RetiredCommitmentRead(CommitmentRead):
+    retired_at: datetime
+
+
+class RetireCommitmentResultRead(BaseModel):
+    """Compromís retirat, amb el capital de l'oportunitat i el saldo ja actualitzats."""
+
+    commitment: RetiredCommitmentRead
+    opportunity: OpportunityFundingRead
+    wallet: BalanceRead
+
+
 class CommitmentOpportunityRead(BaseModel):
     """Estat actual de l'oportunitat d'un compromís, tal com es mostra a «Mis inversiones»."""
 
@@ -67,6 +79,8 @@ class UserCommitmentRead(BaseModel):
     created_at: datetime
     # Percentatge de l'empresa; només en oportunitats empresarials.
     estimated_equity: Decimal | None
+    # Si ara mateix es pot retirar: oportunitat en finançament i no és l'aportació inicial.
+    can_retire: bool
     opportunity: CommitmentOpportunityRead
 
 
