@@ -85,6 +85,14 @@ class EditingTestCase(IntegrationTestCase):
         (item,) = [i for i in response.json()["opportunities"] if i["id"] == opportunity_id]
         return item
 
+    def retire(self, actor: Actor, opportunity_id: int, commitment_id: int) -> None:
+        """Retira el compromís per la ruta real de la US03.2."""
+        response = actor.client.post(
+            f"/api/opportunities/{opportunity_id}/commitments/{commitment_id}/retire",
+            headers=actor.headers,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
     def stored(self, opportunity_id: int) -> Opportunity:
         with self.Session() as db:
             return db.get(Opportunity, opportunity_id)
@@ -121,7 +129,7 @@ class EditingTestCase(IntegrationTestCase):
                 opportunity.updated_at,
             ),
             "commitments": [
-                (c.id, c.user_id, c.amount_cents)
+                (c.id, c.user_id, c.amount_cents, c.is_initial, c.retired_at)
                 for c in self.commitments(opportunity_id=opportunity_id)
             ],
             "promoter_wallet": self.balances(self.promoter.id),
@@ -238,9 +246,9 @@ class ContributionTest(EditingTestCase):
             (raised["initial_contribution_cents"], raised["committed_cents"]), (15_000, 15_000)
         )
         self.assertEqual(self.balances(self.promoter.id), (5_000, 15_000))
-        self.assertEqual(
-            [c.amount_cents for c in self.commitments(opportunity_id=opportunity_id)], [15_000]
-        )
+        # El mateix compromís canvia d'import: no se'n crea un altre.
+        (initial,) = self.commitments(opportunity_id=opportunity_id)
+        self.assertEqual((initial.amount_cents, initial.is_initial), (15_000, True))
 
         removed = self.edit_ok(opportunity_id, {"initial_contribution_cents": None})
 
@@ -248,14 +256,32 @@ class ContributionTest(EditingTestCase):
             (removed["initial_contribution_cents"], removed["committed_cents"]), (None, 0)
         )
         self.assertEqual(self.balances(self.promoter.id), (20_000, 0))
-        self.assertEqual(self.commitments(opportunity_id=opportunity_id), [])
+        # No s'esborra: queda retirat, com un registre financer més.
+        (retired,) = self.commitments(opportunity_id=opportunity_id)
+        self.assertEqual(retired.id, initial.id)
+        self.assertIsNotNone(retired.retired_at)
+        self.assertEqual(
+            self.promoter.client.get("/api/me/commitments").json()["commitments"], []
+        )
 
         self.edit_ok(opportunity_id, {"initial_contribution_cents": 6_000})
 
         self.assertEqual(self.balances(self.promoter.id), (14_000, 6_000))
         self.assertEqual(self.stored(opportunity_id).committed_cents, 6_000)
+        # Una aportació inicial nova, al costat de la retirada.
+        self.assertEqual(
+            [
+                (c.amount_cents, c.is_initial, c.retired_at is None)
+                for c in self.commitments(opportunity_id=opportunity_id)
+            ],
+            [(15_000, True, False), (6_000, True, True)],
+        )
+        self.assertEqual(
+            self.editable(self.promoter, opportunity_id)["initial_contribution_cents"], 6_000
+        )
         mine = self.promoter.client.get("/api/me/commitments").json()
         self.assertEqual(mine["summary"]["total_committed_cents"], 6_000)
+        self.assertEqual(self.my_item(opportunity_id)["investors_count"], 1)
 
     def test_a_contribution_above_the_balance_is_rejected_without_changes(self):
         self.deposit(self.promoter.id, 20_000)
@@ -274,25 +300,45 @@ class ContributionTest(EditingTestCase):
         self.assertEqual((response.status_code, response.json()), (409, INSUFFICIENT_BALANCE))
         self.assertEqual(self.snapshot(opportunity_id), before)
 
-    def test_later_contributions_of_the_promoter_do_not_block_editing(self):
+    def test_a_later_contribution_of_the_promoter_blocks_editing(self):
+        # Només l'aportació inicial no ho impedeix; una de posterior, encara que sigui
+        # de la mateixa entitat, sí.
         self.deposit(self.promoter.id, 30_000)
         opportunity_id = self.create_opportunity(
             self.promoter, publish=True, initial_contribution_cents=10_000
         )["id"]
         self.assertEqual(self.commit(self.promoter, opportunity_id, 5_000).status_code, 201)
-        self.assertTrue(self.my_item(opportunity_id)["can_manage"])
+        before = self.snapshot(opportunity_id)
+
+        response = self.edit(self.promoter, opportunity_id, {"title": "Nou títol"})
+
+        self.assertEqual((response.status_code, response.json()), (409, NOT_MANAGEABLE))
+        self.assertEqual(self.snapshot(opportunity_id), before)
+        self.assertFalse(self.my_item(opportunity_id)["can_manage"])
+        editable = self.editable(self.promoter, opportunity_id)
+        # La lectura mostra només l'aportació inicial, no la posterior.
         self.assertEqual(
-            self.editable(self.promoter, opportunity_id)["initial_contribution_cents"], 15_000
+            (editable["can_manage"], editable["initial_contribution_cents"]), (False, 10_000)
         )
+
+    def test_a_retired_later_contribution_of_the_promoter_does_not_count(self):
+        self.deposit(self.promoter.id, 30_000)
+        opportunity_id = self.create_opportunity(
+            self.promoter, publish=True, initial_contribution_cents=10_000
+        )["id"]
+        later = self.commit(self.promoter, opportunity_id, 5_000).json()["commitment"]["id"]
+        self.retire(self.promoter, opportunity_id, later)
+        self.assertEqual(self.balances(self.promoter.id), (20_000, 10_000))
+        self.assertTrue(self.my_item(opportunity_id)["can_manage"])
 
         body = self.edit_ok(opportunity_id, {"initial_contribution_cents": 12_000})
 
-        # Les aportacions de l'entitat queden en una de sola.
-        self.assertEqual(body["initial_contribution_cents"], 12_000)
+        # La diferència es calcula només sobre l'aportació inicial vigent: 2.000 més.
         self.assertEqual(
-            [c.amount_cents for c in self.commitments(opportunity_id=opportunity_id)], [12_000]
+            (body["initial_contribution_cents"], body["committed_cents"]), (12_000, 12_000)
         )
         self.assertEqual(self.balances(self.promoter.id), (18_000, 12_000))
+        self.assertEqual(self.stored(opportunity_id).committed_cents, 12_000)
 
 
 class EditingRulesTest(EditingTestCase):
@@ -308,6 +354,21 @@ class EditingRulesTest(EditingTestCase):
         self.assertEqual(self.snapshot(opportunity_id), before)
         self.assertFalse(self.my_item(opportunity_id)["can_manage"])
         self.assertFalse(self.editable(self.promoter, opportunity_id)["can_manage"])
+
+    def test_a_retired_contribution_of_another_investor_no_longer_blocks_editing(self):
+        opportunity_id = self.create_opportunity(self.promoter, publish=True)["id"]
+        investor = self.new_actor(available_cents=10_000)
+        commitment = self.commit(investor, opportunity_id, 5_000).json()["commitment"]
+        self.assertFalse(self.my_item(opportunity_id)["can_manage"])
+
+        self.retire(investor, opportunity_id, commitment["id"])
+
+        # L'indicador i l'edició fan servir la mateixa condició: tots dos ho permeten.
+        self.assertTrue(self.my_item(opportunity_id)["can_manage"])
+        self.assertTrue(self.editable(self.promoter, opportunity_id)["can_manage"])
+        body = self.edit_ok(opportunity_id, {"title": "Nou títol"})
+        self.assertEqual((body["title"], body["status"]), ("Nou títol", "draft"))
+        self.assertEqual(self.balances(investor.id), (10_000, 0))
 
     def test_opportunities_out_of_funding_can_no_longer_be_edited(self):
         cases = {

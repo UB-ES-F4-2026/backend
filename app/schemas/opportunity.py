@@ -369,7 +369,7 @@ class PromoterOpportunityEditRead(BaseModel):
     committed_cents: int
     minimum_contribution_cents: int | None
     deadline: datetime
-    # Total que l'entitat té compromès a la pròpia oportunitat; nul si no n'hi ha.
+    # Aportació inicial vigent de l'entitat; nul si no en té.
     initial_contribution_cents: int | None
     real_estate: RealEstateOpportunityRead | None
     business: BusinessOpportunityEditRead | None

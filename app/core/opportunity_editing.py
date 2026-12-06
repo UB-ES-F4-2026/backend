@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, and_, func, select
 from sqlalchemy.orm import Session
 
 from app.core.commitments import InsufficientFunds, OpportunityNotFound, lock_opportunity
@@ -76,9 +76,10 @@ class NothingToUpdate(OpportunityEditError):
 def is_manageable(opportunity: Opportunity, *, has_external_commitments: bool, now: datetime) -> bool:
     """Si l'entitat encara pot editar o cancel·lar l'oportunitat.
 
-    Ho pot fer mentre està pendent de revisió o en finançament i cap altre
-    inversor hi ha compromès saldo: l'aportació de la mateixa entitat no ho
-    impedeix. Una oportunitat rebutjada, tancada, finançada o vençuda ja no.
+    Ho pot fer mentre està pendent de revisió o en finançament i no hi ha cap
+    compromís vigent llevat de l'aportació inicial de l'entitat. Qualsevol altra
+    aportació, també una posterior de la mateixa entitat, ho impedeix; una de
+    retirada, no. Una oportunitat rebutjada, tancada, finançada o vençuda ja no.
     """
     if has_external_commitments:
         return False
@@ -208,31 +209,44 @@ def plan_images(
 # --- Transacció -----------------------------------------------------------------
 
 
-def has_external_commitments(db: Session, opportunity: Opportunity) -> bool:
-    """Si algun usuari diferent de l'entitat hi ha compromès saldo."""
-    return db.scalar(
-        select(
-            select(Commitment.id)
-            .where(
-                Commitment.opportunity_id == opportunity.id,
-                Commitment.user_id != opportunity.user_id,
-            )
-            .exists()
-        )
+def blocking_commitments(opportunity_id) -> ColumnElement[bool]:
+    """Compromisos vigents que impedeixen gestionar l'oportunitat: tots menys l'inicial.
+
+    Una sola definició per a la comprovació amb bloqueig i per a «Mis
+    oportunidades», perquè l'indicador i l'edició no puguin discrepar.
+    `opportunity_id` és un valor o la columna `Opportunity.id` d'una consulta correlada.
+    """
+    return and_(
+        Commitment.opportunity_id == opportunity_id,
+        Commitment.is_initial.is_(False),
+        Commitment.retired_at.is_(None),
     )
 
 
-def promoter_commitments(db: Session, opportunity: Opportunity) -> list[Commitment]:
-    return list(
-        db.scalars(
-            select(Commitment)
-            .where(
-                Commitment.opportunity_id == opportunity.id,
-                Commitment.user_id == opportunity.user_id,
-            )
-            .order_by(Commitment.id)
-            .with_for_update()
-        )
+def current_initial_contribution(opportunity_id) -> ColumnElement[bool]:
+    """L'aportació inicial vigent de l'entitat; n'hi ha, com a molt, una."""
+    return and_(
+        Commitment.opportunity_id == opportunity_id,
+        Commitment.is_initial.is_(True),
+        Commitment.retired_at.is_(None),
+    )
+
+
+def has_external_commitments(db: Session, opportunity: Opportunity) -> bool:
+    """Si hi ha algun compromís vigent que no sigui l'aportació inicial."""
+    return db.scalar(
+        select(select(Commitment.id).where(blocking_commitments(opportunity.id)).exists())
+    )
+
+
+def lock_initial_contribution(db: Session, opportunity: Opportunity) -> Commitment | None:
+    """Bloqueja l'aportació inicial vigent de l'entitat, si en té."""
+    return db.scalar(
+        select(Commitment)
+        .where(current_initial_contribution(opportunity.id))
+        .order_by(Commitment.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
 
 
@@ -245,17 +259,22 @@ def lock_own_opportunity(db: Session, *, user_id: int, opportunity_id: int) -> O
 
 
 def adjust_promoter_contribution(
-    db: Session, opportunity: Opportunity, commitments: list[Commitment], new_cents: int
+    db: Session,
+    opportunity: Opportunity,
+    initial: Commitment | None,
+    new_cents: int,
+    now: datetime,
 ) -> None:
-    """Deixa l'aportació de l'entitat en `new_cents` i reajusta el saldo.
+    """Deixa l'aportació inicial de l'entitat en `new_cents` i reajusta el saldo.
 
-    Només es crida sense compromisos d'altres inversors, de manera que el capital
-    compromès de l'oportunitat és tot de l'entitat. L'aportació queda en un sol
-    compromís: si n'hi havia diversos, el primer passa a tenir l'import nou i la
-    resta s'eliminen; si l'import nou és zero, s'eliminen tots. Bloqueja el
-    wallet després de l'oportunitat, el mateix ordre que les reserves.
+    Només es crida quan l'aportació inicial és l'únic compromís vigent, de manera
+    que el capital compromès de l'oportunitat és exactament aquesta aportació.
+    L'import es modifica al mateix compromís; si passa a zero, el compromís es
+    marca com a retirat, com a la US03.2, en lloc d'esborrar-lo; si no n'hi havia,
+    se'n crea un de nou com a aportació inicial. Bloqueja el wallet després de
+    l'oportunitat, el mateix ordre que les reserves.
     """
-    current_cents = sum(commitment.amount_cents for commitment in commitments)
+    current_cents = initial.amount_cents if initial else 0
     delta = new_cents - current_cents
     if delta == 0:
         return
@@ -267,22 +286,19 @@ def adjust_promoter_contribution(
     wallet.available_cents -= delta
     wallet.committed_cents += delta
     opportunity.committed_cents += delta
-    if new_cents == 0:
-        for commitment in commitments:
-            db.delete(commitment)
-    elif not commitments:
+    if initial is None:
         db.add(
             Commitment(
                 user_id=opportunity.user_id,
                 opportunity_id=opportunity.id,
                 amount_cents=new_cents,
+                is_initial=True,
             )
         )
+    elif new_cents == 0:
+        initial.retired_at = now
     else:
-        first, *rest = commitments
-        first.amount_cents = new_cents
-        for commitment in rest:
-            db.delete(commitment)
+        initial.amount_cents = new_cents
 
 
 def apply_fields(opportunity: Opportunity, result: OpportunityCreate) -> None:
@@ -388,8 +404,8 @@ def edit_opportunity(
         now=now,
     )
 
-    commitments = promoter_commitments(db, opportunity)
-    state = current_state(opportunity, sum(c.amount_cents for c in commitments))
+    initial = lock_initial_contribution(db, opportunity)
+    state = current_state(opportunity, initial.amount_cents if initial else 0)
     result = OpportunityCreate.model_validate(merge_update(state, update))
     plan = plan_images(opportunity.images, update.image_ids, len(staged_images))
 
@@ -398,7 +414,7 @@ def edit_opportunity(
         return EditResult(opportunity, [], [], changed=False)
 
     adjust_promoter_contribution(
-        db, opportunity, commitments, result.initial_contribution_cents or 0
+        db, opportunity, initial, result.initial_contribution_cents or 0, now
     )
     apply_fields(opportunity, result)
     if opportunity.status == OpportunityStatus.PUBLISHED:
@@ -416,19 +432,14 @@ def edit_opportunity(
 # Correlades amb `Opportunity`, per llistar-les sense una consulta per oportunitat.
 external_commitments_exist = (
     select(Commitment.id)
-    .where(
-        Commitment.opportunity_id == Opportunity.id,
-        Commitment.user_id != Opportunity.user_id,
-    )
+    .where(blocking_commitments(Opportunity.id))
     .correlate(Opportunity)
     .exists()
 )
+# Import de l'aportació inicial vigent; zero si no n'hi ha.
 promoter_contribution = (
     select(func.coalesce(func.sum(Commitment.amount_cents), 0))
-    .where(
-        Commitment.opportunity_id == Opportunity.id,
-        Commitment.user_id == Opportunity.user_id,
-    )
+    .where(current_initial_contribution(Opportunity.id))
     .correlate(Opportunity)
     .scalar_subquery()
 )
