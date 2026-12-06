@@ -65,3 +65,15 @@ class UserRead(BaseModel):
     phone: str | None
     created_at: datetime
     is_promoter: bool
+
+
+class PromotingEntityProfileRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    legal_name: str
+    founding_year: int | None
+    location: str | None
+
+
+class UserMeRead(UserRead):
+    entity: PromotingEntityProfileRead | None = Field(validation_alias="promoting_entity")
