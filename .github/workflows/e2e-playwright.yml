@@ -56,19 +56,19 @@ jobs:
           fi
           if ! git ls-remote --exit-code --heads "$repo" "refs/heads/$ref" >/dev/null; then
             if [[ "$EVENT_NAME" == pull_request ]]; then
-              echo "::error::El frontend no tiene la rama $ref. Créala desde la rama equivalente antes de abrir esta PR."
+              echo "::error::Al frontend hi falta la branca $ref. Crea-la a partir de la branca equivalent abans de presentar aquesta PR."
               exit 1
             fi
             # En un push, les branques release dels dos repositoris es creen per separat:
             # s'usa dev del frontend en lloc de fallar.
-            echo "::warning::El frontend no tiene la rama $ref (push a $ref); se usa dev."
+            echo "::warning::Al frontend hi falta la branca $ref. Les proves del push a $ref faran servir dev."
             ref=dev
             git ls-remote --exit-code --heads "$repo" "refs/heads/$ref" >/dev/null || {
-              echo "::error::El frontend no tiene ni la rama $PUSH_REF ni dev."
+              echo "::error::Al frontend hi falten les branques $PUSH_REF i dev."
               exit 1
             }
           fi
-          echo "E2E con el frontend de $ref"
+          echo "Proves E2E amb la branca $ref del frontend"
           printf 'ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
 
       - name: Checkout Frontend
