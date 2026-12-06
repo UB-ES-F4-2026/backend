@@ -89,3 +89,5 @@ Para abrirlo desde tu ordenador, con un túnel SSH (la web y la API quedan en ht
 ```bash
 ssh -N -L 8082:127.0.0.1:8082 <usuario>@<servidor>
 ```
+
+Panell de proves: l'últim pas de `ci.yml` (job de comprovacions requerides) i d'`e2e-playwright.yml` avisa el repo `qa-reports` perquè reculli les mètriques de l'execució. Necessita el secret `QA_REPORTS_TOKEN` (token personal amb permís «Actions: escriptura» només sobre `qa-reports`); sense el secret el pas no fa res, i mai fa fallar el job.
