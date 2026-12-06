@@ -3,9 +3,9 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, computed_field, field_validator, model_validator
 
-from app.core.funding import FundingStatus
+from app.core.funding import FundingStatus, funding_status
 from app.models.opportunity import OpportunityStatus, OpportunityType
 from app.models.business_opportunity import BusinessPhase, BusinessSector
 from app.models.real_estate_opportunity import AssetType, IntendedUse, RealEstatePurpose
@@ -32,6 +32,7 @@ class OpportunityRead(BaseModel):
 
     id: int
     user_id: int | None
+    status: OpportunityStatus
     type: OpportunityType
     title: str
     description: str
@@ -46,6 +47,12 @@ class OpportunityRead(BaseModel):
     date_closed: datetime | None
     created_at: datetime
     updated_at: datetime
+
+    @computed_field
+    @property
+    def funding_status(self) -> FundingStatus:
+        """Estat vigent, amb la mateixa prioritat que la cartera i els compromisos."""
+        return funding_status(self, datetime.now(UTC))
 
     @model_validator(mode="after")
     def set_cover_image_from_gallery(self) -> "OpportunityRead":

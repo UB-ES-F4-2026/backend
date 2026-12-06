@@ -176,12 +176,24 @@ def get_opportunities(
     current_user: OptionalCurrentUser,
     response: Response,
     name: Annotated[str | None, Query(max_length=255)] = None,
+    saved_only: bool = False,
     opportunity_type: Annotated[
         OpportunityType | None, Query(alias="type")
     ] = None,
 ) -> list[OpportunityRead]:
     response.headers["Cache-Control"] = "no-store"
-    filters = [available_opportunity_filter()]
+    if saved_only and current_user is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or missing session")
+    if saved_only:
+        filters = [
+            Opportunity.status.in_([OpportunityStatus.PUBLISHED, OpportunityStatus.CLOSED]),
+            select(SavedOpportunity.user_id).where(
+                SavedOpportunity.user_id == current_user.id,
+                SavedOpportunity.opportunity_id == Opportunity.id,
+            ).exists(),
+        ]
+    else:
+        filters = [available_opportunity_filter()]
     if opportunity_type is not None:
         filters.append(Opportunity.type == opportunity_type)
 
