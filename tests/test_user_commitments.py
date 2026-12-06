@@ -190,7 +190,8 @@ class AuthorizationTest(UserCommitmentsTestCase):
         (item,) = self.get_ok(cookie)["commitments"]
 
         self.assertEqual(
-            set(item), {"id", "amount_cents", "created_at", "estimated_equity", "opportunity"}
+            set(item),
+            {"id", "amount_cents", "created_at", "estimated_equity", "can_retire", "opportunity"},
         )
         self.assertEqual(
             set(item["opportunity"]),

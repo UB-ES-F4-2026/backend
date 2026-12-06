@@ -55,11 +55,12 @@ me_router = APIRouter(prefix="/api/me/opportunities", tags=["opportunities"])
 
 PROMOTER_REQUIRED = "A promoting entity is required"
 
-# Usuaris diferents amb algun compromís a l'oportunitat, inclosa l'aportació
-# inicial de l'entitat promotora. Només el nombre: no s'exposa qui són.
+# Usuaris diferents amb algun compromís vigent a l'oportunitat, inclosa
+# l'aportació inicial de l'entitat promotora; els retirats no compten.
+# Només el nombre: no s'exposa qui són.
 investors_count = (
     select(func.count(func.distinct(Commitment.user_id)))
-    .where(Commitment.opportunity_id == Opportunity.id)
+    .where(Commitment.opportunity_id == Opportunity.id, Commitment.retired_at.is_(None))
     .correlate(Opportunity)
     .scalar_subquery()
 )
