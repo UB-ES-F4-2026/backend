@@ -187,6 +187,23 @@ jobs:
           INTEGRATION: ${{ needs.backend-checks.result }}
           PRODUCTION: ${{ needs.production-checks.result }}
         run: test "$LINT" = success && test "$UNIT" = success && test "$INTEGRATION" = success && test "$PRODUCTION" = success
+      # Avisa el panell de proves (qa-reports) perquè reculli aquesta execució quan acabi.
+      # Sense el secret (forks, Dependabot) no fa res, i mai fa fallar el job.
+      - name: Avisa el panell de proves
+        if: always()
+        continue-on-error: true
+        env:
+          QA_REPORTS_TOKEN: ${{ secrets.QA_REPORTS_TOKEN }}
+        run: |
+          if [ -z "$QA_REPORTS_TOKEN" ]; then
+            echo "Sense QA_REPORTS_TOKEN: no s'avisa el panell."
+            exit 0
+          fi
+          curl --fail --silent --show-error --max-time 20 -X POST \
+            -H "Authorization: Bearer $QA_REPORTS_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/UB-ES-F4-2026/qa-reports/actions/workflows/collect.yml/dispatches \
+            -d "{\"ref\":\"main\",\"inputs\":{\"repo\":\"backend\",\"run_id\":\"$GITHUB_RUN_ID\"}}"
 
   publish:
     name: Publish backend image
