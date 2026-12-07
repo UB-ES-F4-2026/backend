@@ -34,8 +34,14 @@ class StoredImage:
     size_bytes: int
 
 
-async def stage_images(images: Iterable[UploadFile]) -> list[StagedImage]:
-    """Valida les imatges i les desa temporalment abans de confirmar la BD."""
+async def stage_images(
+    images: Iterable[UploadFile], *, required: bool = True
+) -> list[StagedImage]:
+    """Valida les imatges i les desa temporalment abans de confirmar la BD.
+
+    A la creació cal almenys una imatge; a l'edició les noves són opcionals
+    (`required=False`).
+    """
     staged_images: list[StagedImage] = []
     try:
         for image in images:
@@ -43,7 +49,7 @@ async def stage_images(images: Iterable[UploadFile]) -> list[StagedImage]:
     except Exception:
         delete_staged_images(staged_images)
         raise
-    if not staged_images:
+    if required and not staged_images:
         raise InvalidImage("At least one image is required")
     return staged_images
 
@@ -130,3 +136,9 @@ def delete_stored_images(stored_images: Iterable[StoredImage]) -> None:
     """Elimina fitxers definitius que no s'han pogut confirmar a la base de dades."""
     for stored_image in stored_images:
         (MEDIA_ROOT / stored_image.storage_key).unlink(missing_ok=True)
+
+
+def delete_storage_keys(storage_keys: Iterable[str]) -> None:
+    """Elimina fitxers d'imatges ja esborrades de la base de dades (després del commit)."""
+    for storage_key in storage_keys:
+        (MEDIA_ROOT / storage_key).unlink(missing_ok=True)

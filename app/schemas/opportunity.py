@@ -167,6 +167,70 @@ class OpportunityCreate(BaseModel):
         return self
 
 
+class RealEstateOpportunityUpdate(BaseModel):
+    """Canvis parcials a les dades immobiliàries; els camps absents no canvien.
+
+    Només valida el tipus de cada camp: les regles entre camps es comproven
+    sobre l'estat resultant amb `RealEstateOpportunityCreate`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    purpose: RealEstatePurpose | None = None
+    intended_use: IntendedUse | None = None
+    asset_type: AssetType | None = None
+    surface_m2: Annotated[Decimal, Field(gt=0, max_digits=10, decimal_places=2)] | None = None
+    planned_housing_units: Annotated[StrictInt, Field(gt=0)] | None = None
+    estimated_works_end: date | None = None
+    estimated_rental_start: date | None = None
+    public_latitude: Annotated[Decimal, Field(ge=-90, le=90)] | None = None
+    public_longitude: Annotated[Decimal, Field(ge=-180, le=180)] | None = None
+
+
+class BusinessOpportunityUpdate(BaseModel):
+    """Canvis parcials a les dades empresarials; els camps absents no canvien."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sector: BusinessSector | None = None
+    phase: BusinessPhase | None = None
+    pre_investment_valuation_cents: AmountCents | None = None
+
+
+class OpportunityUpdate(BaseModel):
+    """Edició parcial d'una oportunitat (US06.2), amb semàntica de PATCH.
+
+    Un camp absent conserva el valor actual; un camp present el substitueix.
+    `initial_contribution_cents: null` treu l'aportació inicial. Aquest esquema
+    només valida la forma de cada camp i rebutja els desconeguts (el tipus no es
+    pot canviar): les regles de la creació s'apliquen a l'estat resultant amb
+    `OpportunityCreate`, de manera que una edició que deixaria l'oportunitat
+    incoherent falla abans de modificar res.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = Field(default=None, min_length=1)
+    location: OpportunityLocationCreate | None = None
+    target_amount_cents: AmountCents | None = None
+    minimum_contribution_cents: AmountCents | None = None
+    deadline: datetime | None = None
+    initial_contribution_cents: AmountCents | None = None
+    real_estate: RealEstateOpportunityUpdate | None = None
+    business: BusinessOpportunityUpdate | None = None
+    # Imatges actuals que es conserven, en l'ordre nou; les absents s'esborren.
+    # Si no s'envia, es conserven totes. Les pujades noves van al final.
+    image_ids: list[StrictInt] | None = None
+
+    @field_validator("image_ids")
+    @classmethod
+    def reject_repeated_images(cls, value: list[int] | None) -> list[int] | None:
+        if value is not None and len(set(value)) != len(value):
+            raise ValueError("Images cannot be repeated")
+        return value
+
+
 class RealEstateOpportunityRead(BaseModel):
     """Características del inmueble. Las coordenadas son el punto público aproximado."""
 
@@ -268,6 +332,50 @@ class PromoterOpportunityRead(BaseModel):
     created_at: datetime
     # Les pendents de revisió encara no tenen detall públic.
     is_public: bool
+    # Si l'entitat encara la pot editar o cancel·lar: pendent de revisió o en
+    # finançament, i sense cap aportació d'un altre inversor.
+    can_manage: bool
+
+
+class OpportunityLocationRead(BaseModel):
+    municipality: str
+    province: str
+    country: str
+
+
+class BusinessOpportunityEditRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    sector: BusinessSector
+    phase: BusinessPhase
+    pre_investment_valuation_cents: int
+
+
+class PromoterOpportunityEditRead(BaseModel):
+    """Dades actuals d'una oportunitat pròpia, amb la forma del formulari d'edició.
+
+    Els camps coincideixen amb els de `OpportunityCreate`, perquè el frontend pugui
+    omplir el mateix formulari de la creació i enviar-ne els canvis.
+    """
+
+    id: int
+    type: OpportunityType
+    status: OpportunityStatus
+    funding_status: FundingStatus
+    title: str
+    description: str
+    location: OpportunityLocationRead
+    target_amount_cents: int
+    committed_cents: int
+    minimum_contribution_cents: int | None
+    deadline: datetime
+    # Aportació inicial vigent de l'entitat; nul si no en té.
+    initial_contribution_cents: int | None
+    real_estate: RealEstateOpportunityRead | None
+    business: BusinessOpportunityEditRead | None
+    images: list[OpportunityImageRead]
+    date_published: datetime | None
+    can_manage: bool
 
 
 class PromoterOpportunitiesSummaryRead(BaseModel):
