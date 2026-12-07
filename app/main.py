@@ -6,6 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.routes import (
+    announcements,
     auth,
     commitments,
     opportunities,
@@ -23,6 +24,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Fintech API", version="0.1.0", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+app.include_router(announcements.router)
 app.include_router(auth.router)
 app.include_router(commitments.router)
 app.include_router(commitments.me_router)
