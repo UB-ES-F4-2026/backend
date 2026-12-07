@@ -22,6 +22,7 @@ from sqlalchemy.orm import contains_eager, joinedload
 from app.api.deps import CurrentUser, DbSession, OptionalCurrentUser
 from app.api.routes.commitments import is_public
 from app.api.routes.promoting_entity import published_projects_count, to_read
+from app.core.announcements import accepts_announcements
 from app.core.commitments import CommitmentError, InsufficientFunds
 from app.core.funding import FundingStatus, funding_status
 from app.core import media
@@ -362,6 +363,7 @@ def get_my_opportunities(
             date_published=opportunity.date_published,
             created_at=opportunity.created_at,
             is_public=is_public(opportunity),
+            can_publish_announcements=accepts_announcements(opportunity),
         )
         for opportunity, count in rows
     ]

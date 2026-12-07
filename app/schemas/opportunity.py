@@ -268,6 +268,8 @@ class PromoterOpportunityRead(BaseModel):
     created_at: datetime
     # Les pendents de revisió encara no tenen detall públic.
     is_public: bool
+    # Si l'entitat hi pot publicar novetats: mentre és publicada (US06.3).
+    can_publish_announcements: bool
 
 
 class PromoterOpportunitiesSummaryRead(BaseModel):
