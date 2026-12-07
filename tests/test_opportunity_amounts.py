@@ -340,12 +340,18 @@ class OpportunityAmountsMigrationTest(unittest.TestCase):
             self.assertEqual(set(column_types(isolated).values()), {"INTEGER"})
             # Dades anteriors a la migració, amb els valors més grans que hi cabien.
             with Session() as db:
-                user = User(email="promoter@example.com", hashed_password="x" * 60)
-                db.add(user)
-                db.flush()
-                db.add(PromotingEntity(user_id=user.id, legal_name="Empresa SL"))
+                # Per SQL i no amb el model actual: `User` té columnes d'usuari
+                # posteriors a aquesta revisió, que la taula encara no té.
+                user_id = db.scalar(
+                    text(
+                        "INSERT INTO users (email, hashed_password) "
+                        "VALUES (:email, :hashed_password) RETURNING id"
+                    ),
+                    {"email": "promoter@example.com", "hashed_password": "x" * 60},
+                )
+                db.add(PromotingEntity(user_id=user_id, legal_name="Empresa SL"))
                 opportunity = Opportunity(
-                    user_id=user.id,
+                    user_id=user_id,
                     type=OpportunityType.EQUITY,
                     status=OpportunityStatus.PUBLISHED,
                     title="Ronda de finançament",

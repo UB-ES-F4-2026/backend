@@ -41,6 +41,10 @@ Acota el símptoma i recull logs limitats en temps i volum: `docker compose -p f
 
 Dependències i configuració per PR amb CI; explica la compatibilitat. Imatges sempre per digest i `release-current.json` amb les dues versions. La versió major de PostgreSQL canvia només per decisió explícita i amb pla de migració de dades; els contenidors mai es substitueixen per `latest`. El manteniment del host és un tema separat del projecte.
 
+### Moderadors
+
+Cap ruta de l'API pot convertir un usuari en moderador: la condició (`users.is_moderator`) només canvia amb `python -m app.moderators grant|revoke <correu>` dins del contenidor del backend, i `list` mostra qui la té. A producció, amb projecte, fitxer i env explícits: `docker compose -p fintech-prod --env-file .env.production -f compose.production.yaml exec backend python -m app.moderators grant <correu>`. Concedeix-la només a petició explícita del responsable, comprova abans el correu amb `list`, i deixa constància de qui l'ha demanat i quan. L'ordre acaba amb codi 1 si el correu no és de cap usuari registrat.
+
 ### Dades i recuperació
 
 Comprova còpies (`releases/*/database.dump`), retenció i una restauració aïllada. Abans de restaurar sobre producció, explica quines dades es perdrien i obtén autorització explícita. Un rollback d'imatge no reverteix una migració ni recupera registres esborrats.

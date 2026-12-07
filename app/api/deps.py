@@ -67,6 +67,20 @@ def get_current_user(request: Request, db: DbSession) -> User:
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
+MODERATOR_REQUIRED = "Moderator required"
+
+
+def get_current_moderator(user: CurrentUser) -> User:
+    """Protegeix una ruta de moderació: 401 sense sessió i 403 si no és moderador."""
+    if not user.is_moderator:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=MODERATOR_REQUIRED
+        )
+    return user
+
+
+CurrentModerator = Annotated[User, Depends(get_current_moderator)]
+
 
 def get_optional_current_user(request: Request, db: DbSession) -> User | None:
     """Obté l'usuari de la cookie si és vàlida sense exigir autenticació."""
