@@ -400,6 +400,10 @@ INSERT_REAL_ESTATE_SQL = """
 #   que los flujos comprometen saldo, y cada una pertenece a un solo flujo.
 # - Las gemelas «casi financiadas» se eligen en tiempo de ejecución: hay tres
 #   de cada tipo, una por intento (1 ejecución + 2 reintentos de la CI).
+# - `moderadora.e2e` es la única cuenta moderadora (US07.0). Su panel siempre
+#   tiene tareas de las tres secciones, las de la cartera de `promotora.e2e`,
+#   pero los recuentos no son fijos: los flujos crean oportunidades pendientes de
+#   revisión y completan la financiación de las gemelas.
 # ---------------------------------------------------------------------------
 
 E2E_PASSWORD = "Password123!"
@@ -411,6 +415,7 @@ CAPITAL_EMAIL = "capital.e2e@fintech.com"
 INVESTOR_EMAIL = "inversora.e2e@fintech.com"
 PORTFOLIO_PROMOTER_EMAIL = "promotora.e2e@fintech.com"
 FLOWS_PROMOTER_EMAIL = "promotora.flujos.e2e@fintech.com"
+MODERATOR_EMAIL = "moderadora.e2e@fintech.com"
 
 # `promoting_entity` va en el registro; `entity` se crea después por
 # POST /api/promotingentity, que admite además los años de experiencia.
@@ -447,6 +452,13 @@ e2e_accounts = [
         # Exactament l'aportació inicial de «Coliving Poble Sec» (US03.2).
         "deposit_cents": 100_000,
         "promoting_entity": {"legal_name": "Promotora de Flujos E2E S.L."},
+    },
+    # Sin entidad ni saldo: solo modera. La condición se concede después por SQL.
+    {
+        "email": MODERATOR_EMAIL,
+        "first_name": "Mar",
+        "last_name": "Moderadora",
+        "deposit_cents": 0,
     },
 ]
 
@@ -813,6 +825,20 @@ E2E_HIDDEN_FROM_CATALOG = (
     "Proyecto Rechazado No Visible",
 )
 
+# Tareas de moderación que el panel debe mostrar siempre: (título, tipo de actividad).
+E2E_EXPECTED_MODERATION_ACTIVITIES = {
+    ("Coworking Pendiente de Revisión", "pending_review"),
+    ("Nave Logística Objetivo Cumplido", "pending_acquisition"),
+    ("Hostal Rural Plazo Vencido", "failed_campaign"),
+}
+
+# Ninguna ruta de la API concede la condición de moderador: en un servidor se
+# hace con `python -m app.moderators grant <correo>`.
+E2E_GRANT_MODERATOR_SQL = """
+    UPDATE public.users SET is_moderator = true
+    WHERE email = %(email)s AND NOT is_moderator
+"""
+
 # La publicación, el vencimiento, el cierre y el rechazo no tienen endpoint.
 # Clave natural: título, tipo y correo de la entidad propietaria. La condición
 # sobre `status` evita reescribir una oportunidad que ya haya cambiado de estado.
@@ -1132,6 +1158,26 @@ def run_e2e_sql(statements: list[tuple[str, dict]]) -> None:
         connection.close()
 
 
+def grant_e2e_moderator() -> None:
+    """Convierte `moderadora.e2e` en moderadora; falla si no cambia exactamente una fila."""
+    connection = get_database_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(E2E_GRANT_MODERATOR_SQL, {"email": MODERATOR_EMAIL})
+            if cursor.rowcount != 1:
+                raise RuntimeError(
+                    f"❌ No se pudo conceder la moderación a {MODERATOR_EMAIL}: "
+                    f"{cursor.rowcount} filas afectadas (se esperaba exactamente 1)"
+                )
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+    print(f"✅ Cuenta moderadora E2E: {MODERATOR_EMAIL}")
+
+
 def create_e2e_block(client: httpx.Client, backend_url: str) -> dict:
     """Crea cuentas, saldo y oportunidades del bloque E2E y publica las que toca.
 
@@ -1161,6 +1207,7 @@ def create_e2e_block(client: httpx.Client, backend_url: str) -> dict:
                 reference=account["email"].split("@")[0].replace(".", "_"),
             )
             print(f"✅ Saldo ingresado por el webhook firmado: {account['email']}")
+    grant_e2e_moderator()
 
     opportunity_ids: dict[str, int] = {}
     for opportunity in e2e_opportunities:
@@ -1287,6 +1334,26 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
         expect(f"«{title}» en el catálogo", title in catalog, False)
     for opportunity in opportunities:
         expect(f"«{opportunity['title']}» en el catálogo", opportunity["title"] in catalog, True)
+
+    moderator = get("/api/auth/me", MODERATOR_EMAIL)
+    expect(
+        f"Moderación de {MODERATOR_EMAIL}",
+        (moderator["is_moderator"], moderator["has_pending_moderation"]),
+        (True, True),
+    )
+    panel = get("/api/moderation/summary", MODERATOR_EMAIL)
+    for section in ("pending_review_count", "pending_acquisitions_count", "failed_campaigns_count"):
+        expect(f"Hay tareas en «{section}» del panel de moderación", panel[section] >= 1, True)
+    activities = {(item["title"], item["activity_type"]) for item in panel["activities"]}
+    expect(
+        "Actividades fijas del panel de moderación",
+        E2E_EXPECTED_MODERATION_ACTIVITIES - activities,
+        set(),
+    )
+    forbidden = client.get(
+        f"{backend_url}/api/moderation/summary", headers=block["sessions"][INVESTOR_EMAIL]
+    )
+    expect("Panel de moderación para una cuenta no moderadora", forbidden.status_code, 403)
 
     for name, kind in (("Ático Último Tramo", "real_estate"), ("Biotech Ronda Final", "equity")):
         twins = get("/api/opportunities", name=name, type=kind)
