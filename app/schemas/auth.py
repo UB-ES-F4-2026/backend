@@ -65,6 +65,7 @@ class UserRead(BaseModel):
     phone: str | None
     created_at: datetime
     is_promoter: bool
+    is_moderator: bool
 
 
 class PromotingEntityProfileRead(BaseModel):
@@ -77,3 +78,5 @@ class PromotingEntityProfileRead(BaseModel):
 
 class UserMeRead(UserRead):
     entity: PromotingEntityProfileRead | None = Field(validation_alias="promoting_entity")
+    # Indicador del botó «Panel de moderación»: sempre fals per a qui no és moderador.
+    has_pending_moderation: bool = False
