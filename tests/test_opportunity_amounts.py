@@ -350,27 +350,28 @@ class OpportunityAmountsMigrationTest(unittest.TestCase):
                     {"email": "promoter@example.com", "hashed_password": "x" * 60},
                 )
                 db.add(PromotingEntity(user_id=user_id, legal_name="Empresa SL"))
-                opportunity = Opportunity(
-                    user_id=user_id,
-                    type=OpportunityType.EQUITY,
-                    status=OpportunityStatus.PUBLISHED,
-                    title="Ronda de finançament",
-                    description="Descripció.",
-                    location="Barcelona",
-                    target_amount_cents=MAX_INT32,
-                    committed_cents=2_000_000_000,
-                    minimum_contribution_cents=100_00,
-                    deadline=datetime.now(UTC) + timedelta(days=30),
-                    date_published=datetime.now(UTC),
-                    business=BusinessOpportunity(
-                        sector=BusinessSector.TECHNOLOGY,
-                        phase=BusinessPhase.GROWTH,
-                        pre_investment_valuation_cents=MAX_INT32,
-                    ),
-                )
-                db.add(opportunity)
+                db.flush()
+                # El model actual també té acquisition_completed_at, absent en aquesta revisió.
+                opportunity_id = db.scalar(text(
+                    "INSERT INTO opportunities (user_id, type, status, title, description, "
+                    "location, target_amount_cents, committed_cents, minimum_contribution_cents, "
+                    "deadline, date_published) VALUES (:user_id, 'equity', 'published', :title, "
+                    ":description, 'Barcelona', :target, :committed, :minimum, :deadline, :published) "
+                    "RETURNING id"
+                ), {
+                    "user_id": user_id, "title": "Ronda de finançament",
+                    "description": "Descripció.", "target": MAX_INT32,
+                    "committed": 2_000_000_000, "minimum": 100_00,
+                    "deadline": datetime.now(UTC) + timedelta(days=30),
+                    "published": datetime.now(UTC),
+                })
+                db.add(BusinessOpportunity(
+                    opportunity_id=opportunity_id,
+                    sector=BusinessSector.TECHNOLOGY,
+                    phase=BusinessPhase.GROWTH,
+                    pre_investment_valuation_cents=MAX_INT32,
+                ))
                 db.commit()
-                opportunity_id = opportunity.id
             before = amounts(opportunity_id)
             self.assertEqual(before, (MAX_INT32, 2_000_000_000, 100_00, MAX_INT32))
             with self.assertRaises(DBAPIError):
