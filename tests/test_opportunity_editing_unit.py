@@ -8,9 +8,11 @@ from pydantic import ValidationError
 from app.core.opportunity_editing import (
     NoImagesLeft,
     OpportunityNotManageable,
+    TargetBelowCommitted,
     UnknownImages,
     current_state,
     ensure_manageable,
+    ensure_target_covers_commitments,
     has_changes,
     is_manageable,
     merge_update,
@@ -236,6 +238,33 @@ class MergedStateTest(unittest.TestCase):
         self.assertFalse(has_changes(state, OpportunityCreate.model_validate(same)))
         self.assertTrue(has_changes(state, OpportunityCreate.model_validate(other)))
 
+
+class CommittedCapitalTest(unittest.TestCase):
+    """L'objectiu ha de cobrir l'aportació inicial resultant i la resta de compromisos."""
+
+    def test_the_target_may_equal_the_committed_capital(self):
+        # 10.000 d'aportació inicial + 5.000 d'altres aportacions del promotor.
+        ensure_target_covers_commitments(
+            edited({"target_amount_cents": 15_000, "minimum_contribution_cents": 1_000}), 5_000
+        )
+
+    def test_a_target_below_the_committed_capital_is_rejected(self):
+        result = edited({"target_amount_cents": 14_999, "minimum_contribution_cents": 1_000})
+        with self.assertRaises(TargetBelowCommitted) as raised:
+            ensure_target_covers_commitments(result, 5_000)
+        self.assertEqual(
+            (raised.exception.target_cents, raised.exception.committed_cents), (14_999, 15_000)
+        )
+
+    def test_the_resulting_initial_contribution_is_the_one_counted(self):
+        result = edited(
+            {"initial_contribution_cents": 20_000, "target_amount_cents": 24_999},
+        )
+        with self.assertRaises(TargetBelowCommitted):
+            ensure_target_covers_commitments(result, 5_000)
+        ensure_target_covers_commitments(
+            edited({"initial_contribution_cents": None, "target_amount_cents": 5_000}), 5_000
+        )
 
 class ImagePlanTest(unittest.TestCase):
     def setUp(self):

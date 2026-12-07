@@ -39,6 +39,7 @@ from app.core.opportunity_editing import (
     NoImagesLeft,
     NothingToUpdate,
     OpportunityNotManageable,
+    TargetBelowCommitted,
     UnknownImages,
     edit_opportunity,
     external_commitments_exist,
@@ -208,8 +209,8 @@ async def update_opportunity(
     al final de la galeria. Falla tan aviat com pot i sense canvis parcials: la
     forma del cos, l'entitat promotora i les imatges noves es comproven abans de
     bloquejar l'oportunitat; la propietat, si encara és gestionable i la
-    coherència de l'estat resultant, abans de la primera escriptura. Una
-    oportunitat publicada que canvia torna a revisió.
+    coherència de l'estat resultant, abans de la primera escriptura. L'estat no
+    canvia: una oportunitat publicada continua publicada.
     """
     response.headers["Cache-Control"] = "no-store"
     try:
@@ -255,7 +256,9 @@ def edit_http_error(exception: Exception) -> Exception:
     if isinstance(exception, ValidationError):
         # L'estat resultant no compleix les regles de la creació.
         return RequestValidationError(exception.errors())
-    if isinstance(exception, (UnknownImages, NoImagesLeft, NothingToUpdate)):
+    if isinstance(
+        exception, (TargetBelowCommitted, UnknownImages, NoImagesLeft, NothingToUpdate)
+    ):
         return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exception))
     return exception
 

@@ -4,8 +4,10 @@ Una edició és parcial (PATCH), però el resultat ha de ser una oportunitat tan
 vàlida com una de nova: el parche s'aplica sobre l'estat actual i el resultat es
 valida amb `OpportunityCreate`, les mateixes regles de la creació. Així una
 edició que deixaria l'oportunitat incoherent (un mínim superior a l'objectiu,
-un objectiu inferior a l'aportació inicial ja feta…) falla abans de modificar
-res. Cap funció d'aquest mòdul fa `commit()`: la transacció és de qui les crida.
+un objectiu inferior a l'aportació inicial o al capital ja compromès…) falla
+abans de modificar res. L'edició no canvia l'estat: una oportunitat publicada
+continua publicada. Cap funció d'aquest mòdul fa `commit()`: la transacció és
+de qui les crida.
 """
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -20,7 +22,7 @@ from app.core.media import StagedImage, StoredImage, delete_stored_images, persi
 from app.core.wallet import lock_wallet
 from app.models.business_opportunity import BusinessOpportunity
 from app.models.commitment import Commitment
-from app.models.opportunity import Opportunity, OpportunityStatus
+from app.models.opportunity import Opportunity
 from app.models.opportunity_image import OpportunityImage
 from app.models.real_estate_opportunity import RealEstateOpportunity
 from app.schemas.opportunity import OpportunityCreate, OpportunityUpdate
@@ -70,16 +72,23 @@ class NothingToUpdate(OpportunityEditError):
         super().__init__("At least one change is required")
 
 
+class TargetBelowCommitted(OpportunityEditError):
+    def __init__(self, target_cents: int, committed_cents: int) -> None:
+        super().__init__("Target amount cannot be below the committed capital")
+        self.target_cents = target_cents
+        self.committed_cents = committed_cents
+
+
 # --- Regles pures ---------------------------------------------------------------
 
 
 def is_manageable(opportunity: Opportunity, *, has_external_commitments: bool, now: datetime) -> bool:
     """Si l'entitat encara pot editar o cancel·lar l'oportunitat.
 
-    Ho pot fer mentre està pendent de revisió o en finançament i no hi ha cap
-    compromís vigent llevat de l'aportació inicial de l'entitat. Qualsevol altra
-    aportació, també una posterior de la mateixa entitat, ho impedeix; una de
-    retirada, no. Una oportunitat rebutjada, tancada, finançada o vençuda ja no.
+    Ho pot fer mentre està pendent de revisió o en finançament i cap altre
+    inversor hi té un compromís vigent: les aportacions de la mateixa entitat
+    (la inicial i les posteriors) no ho impedeixen, ni les retirades. Una
+    oportunitat rebutjada, tancada, finançada o vençuda ja no.
     """
     if has_external_commitments:
         return False
@@ -162,6 +171,20 @@ def merge_update(state: dict, update: OpportunityUpdate) -> dict:
     return merged
 
 
+def ensure_target_covers_commitments(
+    result: OpportunityCreate, other_commitments_cents: int
+) -> None:
+    """Comprova que l'objectiu resultant cobreix tot el capital que quedarà compromès.
+
+    `OpportunityCreate` ja limita l'aportació inicial a l'objectiu, però l'entitat
+    pot haver fet aportacions posteriors (`other_commitments_cents`) que també
+    compten. Igual que a la creació, arribar just a l'objectiu és vàlid.
+    """
+    committed_cents = other_commitments_cents + (result.initial_contribution_cents or 0)
+    if result.target_amount_cents < committed_cents:
+        raise TargetBelowCommitted(result.target_amount_cents, committed_cents)
+
+
 def has_changes(state: dict, result: OpportunityCreate) -> bool:
     """Si l'estat validat difereix de l'actual en algun camp editable."""
     validated = result.model_dump()
@@ -209,16 +232,17 @@ def plan_images(
 # --- Transacció -----------------------------------------------------------------
 
 
-def blocking_commitments(opportunity_id) -> ColumnElement[bool]:
-    """Compromisos vigents que impedeixen gestionar l'oportunitat: tots menys l'inicial.
+def blocking_commitments(opportunity_id, promoter_id) -> ColumnElement[bool]:
+    """Compromisos vigents que impedeixen gestionar l'oportunitat: els d'altres inversors.
 
     Una sola definició per a la comprovació amb bloqueig i per a «Mis
-    oportunidades», perquè l'indicador i l'edició no puguin discrepar.
-    `opportunity_id` és un valor o la columna `Opportunity.id` d'una consulta correlada.
+    oportunidades», perquè l'indicador i l'edició no puguin discrepar. Els
+    arguments són valors o les columnes `Opportunity.id` i `Opportunity.user_id`
+    d'una consulta correlada.
     """
     return and_(
         Commitment.opportunity_id == opportunity_id,
-        Commitment.is_initial.is_(False),
+        Commitment.user_id != promoter_id,
         Commitment.retired_at.is_(None),
     )
 
@@ -233,9 +257,13 @@ def current_initial_contribution(opportunity_id) -> ColumnElement[bool]:
 
 
 def has_external_commitments(db: Session, opportunity: Opportunity) -> bool:
-    """Si hi ha algun compromís vigent que no sigui l'aportació inicial."""
+    """Si algun altre inversor hi té un compromís vigent."""
     return db.scalar(
-        select(select(Commitment.id).where(blocking_commitments(opportunity.id)).exists())
+        select(
+            select(Commitment.id)
+            .where(blocking_commitments(opportunity.id, opportunity.user_id))
+            .exists()
+        )
     )
 
 
@@ -267,9 +295,9 @@ def adjust_promoter_contribution(
 ) -> None:
     """Deixa l'aportació inicial de l'entitat en `new_cents` i reajusta el saldo.
 
-    Només es crida quan l'aportació inicial és l'únic compromís vigent, de manera
-    que el capital compromès de l'oportunitat és exactament aquesta aportació.
-    L'import es modifica al mateix compromís; si passa a zero, el compromís es
+    Només es crida sense compromisos vigents d'altres inversors. Les aportacions
+    posteriors de l'entitat no es toquen: el capital compromès de l'oportunitat
+    canvia només en la diferència de l'aportació inicial. L'import es modifica al mateix compromís; si passa a zero, el compromís es
     marca com a retirat, com a la US03.2, en lloc d'esborrar-lo; si no n'hi havia,
     se'n crea un de nou com a aportació inicial. Bloqueja el wallet després de
     l'oportunitat, el mateix ordre que les reserves.
@@ -385,12 +413,12 @@ def edit_opportunity(
     Bloqueja l'oportunitat abans de comprovar que encara és gestionable: una
     aportació simultània d'un altre inversor l'ha de bloquejar també, així que o
     bé arriba abans (i l'edició falla) o bé espera que l'edició acabi. Totes les
-    validacions es fan abans de la primera escriptura. Si l'oportunitat estava
-    publicada i canvia res, torna a revisió.
+    validacions es fan abans de la primera escriptura. L'estat no canvia: una
+    oportunitat publicada continua publicada i en finançament.
 
     Llança `OpportunityNotFound`, `OpportunityNotManageable`,
-    `pydantic.ValidationError` (estat resultant invàlid), `UnknownImages`,
-    `NoImagesLeft`, `NothingToUpdate` o `InsufficientFunds`.
+    `pydantic.ValidationError` (estat resultant invàlid), `TargetBelowCommitted`,
+    `UnknownImages`, `NoImagesLeft`, `NothingToUpdate` o `InsufficientFunds`.
     """
     if not update.model_fields_set and not staged_images:
         raise NothingToUpdate()
@@ -405,8 +433,11 @@ def edit_opportunity(
     )
 
     initial = lock_initial_contribution(db, opportunity)
-    state = current_state(opportunity, initial.amount_cents if initial else 0)
+    initial_cents = initial.amount_cents if initial else 0
+    state = current_state(opportunity, initial_cents)
     result = OpportunityCreate.model_validate(merge_update(state, update))
+    # Sense altres inversors, la resta del capital són aportacions posteriors de l'entitat.
+    ensure_target_covers_commitments(result, opportunity.committed_cents - initial_cents)
     plan = plan_images(opportunity.images, update.image_ids, len(staged_images))
 
     changed = has_changes(state, result) or plan.changes
@@ -417,10 +448,6 @@ def edit_opportunity(
         db, opportunity, initial, result.initial_contribution_cents or 0, now
     )
     apply_fields(opportunity, result)
-    if opportunity.status == OpportunityStatus.PUBLISHED:
-        # Decisió de la US06.2: una oportunitat publicada que s'edita torna a revisió.
-        opportunity.status = OpportunityStatus.DRAFT
-        opportunity.date_published = None
     removed_keys = [image.storage_key for image in plan.removed]
     stored = apply_images(db, opportunity, plan, staged_images)
     db.flush()
@@ -432,7 +459,7 @@ def edit_opportunity(
 # Correlades amb `Opportunity`, per llistar-les sense una consulta per oportunitat.
 external_commitments_exist = (
     select(Commitment.id)
-    .where(blocking_commitments(Opportunity.id))
+    .where(blocking_commitments(Opportunity.id, Opportunity.user_id))
     .correlate(Opportunity)
     .exists()
 )

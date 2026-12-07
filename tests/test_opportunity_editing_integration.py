@@ -173,23 +173,30 @@ class EditOpportunityTest(EditingTestCase):
         )
         self.assertEqual(self.editable(self.promoter, created["id"]), body)
 
-    def test_editing_a_published_opportunity_sends_it_back_to_review(self):
+    def test_editing_a_published_opportunity_keeps_it_published(self):
         opportunity_id = self.create_opportunity(self.promoter, publish=True)["id"]
-        self.assertIn(opportunity_id, self.catalog_ids())
+        published_at = self.stored(opportunity_id).date_published
+        self.assertIsNotNone(published_at)
 
         body = self.edit_ok(opportunity_id, {"description": "Nova descripció."})
 
-        self.assertEqual((body["status"], body["date_published"]), ("draft", None))
-        self.assertNotIn(opportunity_id, self.catalog_ids())
-        self.assertEqual(self.anonymous.get(f"/api/opportunities/{opportunity_id}").status_code, 404)
+        self.assertEqual(body["status"], "published")
+        stored = self.stored(opportunity_id)
+        self.assertEqual(
+            (stored.status, stored.date_published), (OpportunityStatus.PUBLISHED, published_at)
+        )
+        self.assertIn(opportunity_id, self.catalog_ids())
+        detail = self.anonymous.get(f"/api/opportunities/{opportunity_id}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["description"], "Nova descripció.")
         item = self.my_item(opportunity_id)
         self.assertEqual(
             (item["funding_status"], item["is_public"], item["can_manage"]),
-            ("pending_review", False, True),
+            ("in_funding", True, True),
         )
-        # Ja no admet aportacions mentre no es torni a publicar.
+        # Continua admetent aportacions.
         investor = self.new_actor(available_cents=10_000)
-        self.assertEqual(self.commit(investor, opportunity_id, 5_000).status_code, 404)
+        self.assertEqual(self.commit(investor, opportunity_id, 5_000).status_code, 201)
 
     def test_an_edit_that_changes_nothing_keeps_it_published(self):
         created = self.create_opportunity(self.promoter, publish=True)
@@ -300,26 +307,57 @@ class ContributionTest(EditingTestCase):
         self.assertEqual((response.status_code, response.json()), (409, INSUFFICIENT_BALANCE))
         self.assertEqual(self.snapshot(opportunity_id), before)
 
-    def test_a_later_contribution_of_the_promoter_blocks_editing(self):
-        # Només l'aportació inicial no ho impedeix; una de posterior, encara que sigui
-        # de la mateixa entitat, sí.
+    def test_later_contributions_of_the_promoter_do_not_block_editing(self):
         self.deposit(self.promoter.id, 30_000)
         opportunity_id = self.create_opportunity(
             self.promoter, publish=True, initial_contribution_cents=10_000
         )["id"]
         self.assertEqual(self.commit(self.promoter, opportunity_id, 5_000).status_code, 201)
-        before = self.snapshot(opportunity_id)
-
-        response = self.edit(self.promoter, opportunity_id, {"title": "Nou títol"})
-
-        self.assertEqual((response.status_code, response.json()), (409, NOT_MANAGEABLE))
-        self.assertEqual(self.snapshot(opportunity_id), before)
-        self.assertFalse(self.my_item(opportunity_id)["can_manage"])
+        self.assertTrue(self.my_item(opportunity_id)["can_manage"])
         editable = self.editable(self.promoter, opportunity_id)
         # La lectura mostra només l'aportació inicial, no la posterior.
         self.assertEqual(
-            (editable["can_manage"], editable["initial_contribution_cents"]), (False, 10_000)
+            (editable["can_manage"], editable["initial_contribution_cents"]), (True, 10_000)
         )
+
+        body = self.edit_ok(opportunity_id, {"initial_contribution_cents": 12_000})
+
+        # Només es reajusta l'aportació inicial; la posterior es conserva.
+        self.assertEqual(
+            (body["initial_contribution_cents"], body["committed_cents"]), (12_000, 17_000)
+        )
+        self.assertEqual(self.balances(self.promoter.id), (13_000, 17_000))
+        self.assertEqual(
+            sorted(
+                (c.amount_cents, c.is_initial, c.retired_at)
+                for c in self.commitments(opportunity_id=opportunity_id)
+            ),
+            [(5_000, False, None), (12_000, True, None)],
+        )
+
+    def test_the_target_cannot_drop_below_the_committed_capital(self):
+        # El capital compromès inclou les aportacions posteriors del promotor.
+        self.deposit(self.promoter.id, 30_000)
+        opportunity_id = self.create_opportunity(
+            self.promoter,
+            publish=True,
+            initial_contribution_cents=10_000,
+            target_amount_cents=100_000,
+        )["id"]
+        self.assertEqual(self.commit(self.promoter, opportunity_id, 5_000).status_code, 201)
+        before = self.snapshot(opportunity_id)
+
+        response = self.edit(self.promoter, opportunity_id, {"target_amount_cents": 14_000})
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json(), {"detail": "Target amount cannot be below the committed capital"}
+        )
+        self.assertEqual(self.snapshot(opportunity_id), before)
+
+        # Igualar-lo sí que es permet.
+        body = self.edit_ok(opportunity_id, {"target_amount_cents": 15_000})
+        self.assertEqual((body["target_amount_cents"], body["committed_cents"]), (15_000, 15_000))
 
     def test_a_retired_later_contribution_of_the_promoter_does_not_count(self):
         self.deposit(self.promoter.id, 30_000)
@@ -367,7 +405,7 @@ class EditingRulesTest(EditingTestCase):
         self.assertTrue(self.my_item(opportunity_id)["can_manage"])
         self.assertTrue(self.editable(self.promoter, opportunity_id)["can_manage"])
         body = self.edit_ok(opportunity_id, {"title": "Nou títol"})
-        self.assertEqual((body["title"], body["status"]), ("Nou títol", "draft"))
+        self.assertEqual((body["title"], body["status"]), ("Nou títol", "published"))
         self.assertEqual(self.balances(investor.id), (10_000, 0))
 
     def test_opportunities_out_of_funding_can_no_longer_be_edited(self):
@@ -587,20 +625,31 @@ class EditingConcurrencyTest(EditingTestCase):
         self.assertEqual((edition.status_code, edition.json()), (409, NOT_MANAGEABLE))
         self.assertEqual(self.stored(opportunity_id).status, OpportunityStatus.PUBLISHED)
 
-    def test_an_edit_that_arrives_first_sends_it_to_review_before_the_contribution(self):
+    def test_a_contribution_after_an_edit_sees_the_edited_conditions(self):
+        # L'aportació espera el bloqueig i es valida contra el mínim ja editat.
         opportunity_id = self.create_opportunity(self.promoter, publish=True)["id"]
         investor = self.new_actor(available_cents=10_000)
 
         edition, contribution = self.race(
             opportunity_id,
-            lambda client: self.edit(self.promoter, opportunity_id, {"title": "Nou"}, client=client),
+            lambda client: self.edit(
+                self.promoter,
+                opportunity_id,
+                {"minimum_contribution_cents": 6_000},
+                client=client,
+            ),
             lambda client: self.commit(investor, opportunity_id, 5_000, client),
         )
 
         self.assertEqual(edition.status_code, 200, edition.text)
-        self.assertEqual(contribution.status_code, 404)
+        self.assertEqual(contribution.status_code, 422)
         self.assertEqual(self.balances(investor.id), (10_000, 0))
         self.assertEqual(self.commitments(opportunity_id=opportunity_id), [])
+        stored = self.stored(opportunity_id)
+        self.assertEqual(
+            (stored.status, stored.minimum_contribution_cents),
+            (OpportunityStatus.PUBLISHED, 6_000),
+        )
 
     def test_the_lock_wait_does_not_let_an_edit_through_after_the_deadline(self):
         opportunity_id = self.create_opportunity(self.promoter, publish=True)["id"]
