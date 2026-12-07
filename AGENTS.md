@@ -74,10 +74,10 @@ en verd.
 1. Comprova l'estat del repositori i preserva els canvis dels altres col·laboradors.
 2. Llegeix la issue i els criteris d'acceptació abans de començar.
 3. Examina primer els mòduls i tests directament relacionats amb la tasca.
-4. Treballa en una branca `task/<n>-<descripció>` per issue.
+4. Treballa en una branca curta des de `main`, `task/<n>-<descripció>` per issue. Si el canvi toca els dos repositoris, usa el mateix nom de branca a tots dos: els E2E proven les dues branques juntes.
 5. Mantén els canvis petits i coherents amb l'arquitectura existent.
 6. Afegeix o actualitza tests quan canviï el comportament observable, i el seed E2E (`seed_e2e_testing_data.py`) quan canviïn les dades que l'aplicació necessita: vegeu [agents/backend.md](agents/backend.md#seed-e2e).
-7. Obre una PR cap a la branca `feat/US…` de la història d'usuari, enllaçant la issue amb `Closes #n`. Les `feat` es fusionen a `dev`; a cada release es crea `release/x.y` des de `dev` i es fusiona a `main`.
+7. Obre una PR cap a `main` (trunk-based), enllaçant la issue amb `Closes #n`. La feina incompleta es fusiona apagada darrere d'un feature flag (vegeu [agents/backend.md](agents/backend.md#feature-flags)). Abans de fusionar, posa la branca al dia amb `main` («Update branch») i fusiona amb «Create a merge commit»: `main` es desplega a staging i, si queda sa, la mateixa imatge a producció. Mentre la release que inclou el TR09 no hagi arribat a `main`, se segueix GitFlow (`feat/…` → `dev` → `release/x.y` → `main`).
 8. Comprova que la CI passa abans de fusionar.
 
 Les issues es consulten amb:

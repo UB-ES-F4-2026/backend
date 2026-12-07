@@ -10,7 +10,7 @@ Implementes canvis a l'API: rutes, esquemes, models, migracions i tests. Treball
 4. **Escriu o amplia tests** a `tests/` per a cada criteri i per a cada codi d'error nou.
 5. **Actualitza el seed E2E** segons [Seed E2E](#seed-e2e). Està fet quan, amb el codi de la branca i sobre una BD buida, `seed_e2e_testing_data.py` acaba sense cap ❌. Si el canvi no afecta cap dada del seed, digues-ho al PR amb el motiu.
 6. **Valida** amb les ordres de la secció final. Fins que no passa tot, la tasca no està feta.
-7. **Entrega**: PR cap a la branca `feat/US…` de la història d'usuari (les `feat` es fusionen a `dev`; a cada release es crea `release/x.y` des de `dev` i es fusiona a `main`) amb `Closes #n`, resum del contracte de l'API (rutes, camps, codis d'estat) perquè el frontend el pugui consumir, els canvis al seed i les decisions preses sobre criteris ambigus.
+7. **Entrega**: PR cap a `main`, amb la feina incompleta darrere d'un flag (vegeu el flux de treball d'`AGENTS.md`), amb `Closes #n`, resum del contracte de l'API (rutes, camps, codis d'estat) perquè el frontend el pugui consumir, els canvis al seed i les decisions preses sobre criteris ambigus.
 
 ## Mapa del codi
 

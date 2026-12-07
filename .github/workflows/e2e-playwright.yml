@@ -37,7 +37,7 @@ jobs:
 
       # 2. Checkout del código del frontend, de la misma rama que el destino de la PR
       #    (dev, release/x.y o main), para probar las dos partes de la misma versión.
-      #    Una PR de release/* o hotfix/* hacia main usa la rama homónima del frontend
+      #    Una PR hacia main usa la rama homónima del frontend
       #    si existe: es la combinación que se desplegará.
       - name: Choose Frontend Branch
         id: frontend-ref
@@ -50,7 +50,7 @@ jobs:
           repo=https://github.com/UB-ES-F4-2026/frontend.git
           # En un push no hi ha base_ref: s'usa la branca del propi push.
           ref="${BASE_REF:-$PUSH_REF}"
-          if [[ "$BASE_REF" == main && ( "$HEAD_REF" == release/* || "$HEAD_REF" == hotfix/* ) ]] &&
+          if [[ "$BASE_REF" == main && -n "$HEAD_REF" ]] &&
              git ls-remote --exit-code --heads "$repo" "refs/heads/$HEAD_REF" >/dev/null; then
             ref="$HEAD_REF"
           fi
