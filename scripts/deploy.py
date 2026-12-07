@@ -3,7 +3,7 @@
 
     deploy.py <component> <image> <revision> <sequence> [--environment E]   (CI)
     deploy.py flag <name> <on|off|developers|0-100|default> [--environment E]
-    deploy.py rollback [--environment E]
+    deploy.py rollback <backend|frontend> [--environment E]
 """
 import argparse
 import hashlib
@@ -273,26 +273,45 @@ def set_flag(root, name, value, environment='production'):
     print('Feature flag ' + name + ': ' + str(previous) + ' -> ' + value + ' (' + record['release'] + ')')
 
 
-def rollback(root, environment='production'):
-    """Put back the image that ran before the last deployment (or before the failed one).
+def last_image_change(root, component):
+    """Last successful image change (deploy or rollback) of one component, from releases/."""
+    records = []
+    for path in sorted((root / 'releases').glob('*/release.json')):
+        record = json.loads(path.read_text())
+        if (record.get('component') == component and record.get('kind', 'deploy') in ('deploy', 'rollback')
+                and record.get('status') == 'success'):
+            records.append(record)
+    require(records, 'No successful release recorded for ' + component + '; nothing to roll back')
+    return records[-1]
 
-    Only the image changes: database migrations stay applied, so it relies on releases
-    that only add schema. Feature flags and secrets in the .env are kept as they are now.
+
+def rollback(root, component, environment='production'):
+    """Put back the image that ran before the last change of one component (or before the failed one).
+
+    Only that component's image changes: database migrations stay applied, so it relies on
+    releases that only add schema. Feature flags and secrets in the .env are kept as they are now.
+    Running it twice undoes the first rollback.
     """
     require(environment in ENVIRONMENTS, 'Unknown environment')
+    require(component in KEYS, 'Unknown component')
     settings = ENVIRONMENTS[environment]
+    key = KEYS[component]
     marker = root / 'DEPLOYMENT_BLOCKED.json'
     manifest = root / 'release-current.json'
-    source = marker if marker.exists() else manifest
-    require(source.exists(), 'No release recorded; nothing to roll back')
-    last = json.loads(source.read_text())
-    require(last.get('kind', 'deploy') in ('deploy', 'rollback'),
-            'Last operation was not an image change; fix it with deploy.py flag or inspect it by hand')
-    component = last['component']
-    key = KEYS[component]
     env = root / settings['env']
     text = env.read_text()
     current = images(text)
+    if marker.exists():
+        # A failed operation keeps the old .env: put its previous image back. Only for the same
+        # component and an image change; anything else must be inspected by hand first.
+        last = json.loads(marker.read_text())
+        require(last.get('kind', 'deploy') in ('deploy', 'rollback') and last.get('component') == component,
+                'Environment blocked by another operation; inspect DEPLOYMENT_BLOCKED.json before continuing')
+    else:
+        last = last_image_change(root, component)
+        # The .env must still hold what that release installed; otherwise someone changed it by hand.
+        require(current.get(key) == last['images'][key],
+                'Current ' + key + ' does not match the last recorded release; inspect it by hand')
     target = last['previous'][key]
     require(re.fullmatch(r'ghcr.io/ub-es-f4-2026/' + component + r'@sha256:[a-f0-9]{64}', target),
             'Recorded previous image is not a digest')
@@ -317,6 +336,7 @@ def parse_args(argv):
         return 'flag', parser.parse_args(argv[1:])
     if argv[:1] == ['rollback']:
         parser = argparse.ArgumentParser(prog='deploy.py rollback')
+        parser.add_argument('component', choices=KEYS)
         parser.add_argument('--environment', **environment)
         return 'rollback', parser.parse_args(argv[1:])
     parser = argparse.ArgumentParser()
@@ -349,7 +369,7 @@ def main():
         if command == 'flag':
             set_flag(root, args.name, args.value, args.environment)
         elif command == 'rollback':
-            rollback(root, args.environment)
+            rollback(root, args.component, args.environment)
         else:
             deploy(root, args.component, args.image, args.revision, args.sequence, args.environment)
 
@@ -359,5 +379,5 @@ if __name__ == '__main__':
         main()
     except Exception:
         print('Operation stopped. Inspect project state and release records on server; '
-              'to restore the previous image run: deploy.py rollback --environment <env>', file=sys.stderr)
+              'to restore the previous image run: deploy.py rollback <component> --environment <env>', file=sys.stderr)
         sys.exit(1)

@@ -16,6 +16,11 @@ on:
         type: choice
         options: [flag, rollback]
         default: flag
+      component:
+        description: "Component a tornar enrere (només per a «rollback»)"
+        type: choice
+        options: [backend, frontend]
+        default: backend
       flag:
         description: "Nom del flag (només per a «flag»)"
         type: string
@@ -48,6 +53,7 @@ jobs:
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
           OPERATION: ${{ inputs.operation }}
+          COMPONENT: ${{ inputs.component }}
           FLAG_NAME: ${{ inputs.flag }}
           FLAG_VALUE: ${{ inputs.value }}
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}

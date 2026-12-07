@@ -25,8 +25,9 @@ case "$OPERATION" in
     summary="Flag: $FLAG_NAME = $FLAG_VALUE"
     ;;
   rollback)
-    remote_args="rollback --environment $DEPLOY_ENVIRONMENT"
-    summary="Rollback to the previous image"
+    [[ "${COMPONENT:-}" =~ ^(backend|frontend)$ ]] || { echo "::error::Invalid component"; exit 1; }
+    remote_args="rollback $COMPONENT --environment $DEPLOY_ENVIRONMENT"
+    summary="Rollback of $COMPONENT to its previous image"
     ;;
   *) echo "::error::Unknown OPERATION"; exit 1 ;;
 esac

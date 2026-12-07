@@ -33,6 +33,9 @@ class DeploymentTests(unittest.TestCase):
         self.addCleanup(patch.stopall)
         patch.object(deploy, 'run', side_effect=self.run_command).start()
         patch.object(deploy, 'http_checks').start()
+        # Release ids have one-second resolution; give each operation its own second.
+        clock = iter(range(1, 10**6))
+        patch.object(deploy.time, 'strftime', side_effect=lambda *_: '20260101T%06dZ' % next(clock)).start()
         patch.object(deploy.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)).start()
         patch.object(deploy.shutil, 'disk_usage', return_value=type('Disk', (), {'free': 10 * 1024**3})()).start()
 
@@ -251,7 +254,7 @@ class FlagAndRollbackTests(DeploymentTests):
         self.execute()
         deploy.set_flag(self.root, 'demo_banner', 'on')
         self.calls.clear()
-        deploy.rollback(self.root)
+        deploy.rollback(self.root, 'backend')
         self.assertIn('BACKEND_IMAGE=' + image('backend', 'a') + '\n', self.env())
         self.assertIn('FEATURE_FLAGS=demo_banner=on\n', self.env())
         self.assertFalse(any(word in c for c in self.calls for word in ('stop', 'migrate', 'pull')))
@@ -270,26 +273,70 @@ class FlagAndRollbackTests(DeploymentTests):
             with self.assertRaises(RuntimeError):
                 self.execute('frontend')
         self.assertTrue((self.root / 'DEPLOYMENT_BLOCKED.json').exists())
-        deploy.rollback(self.root)
+        deploy.rollback(self.root, 'frontend')
         self.assertEqual(self.env(), self.original)
         self.assertFalse((self.root / 'DEPLOYMENT_BLOCKED.json').exists())
         self.assertEqual([c for c in self.calls if 'up' in c][-1][-1], 'caddy')
 
     def test_rollback_without_release_or_after_failed_flag_is_refused(self):
         with self.assertRaises(RuntimeError):
-            deploy.rollback(self.root)
+            deploy.rollback(self.root, 'backend')
+        self.execute()
         with patch.object(deploy, 'http_checks', side_effect=RuntimeError('HTTP failure')), patch.object(deploy.time, 'sleep'):
             with self.assertRaises(RuntimeError):
                 deploy.set_flag(self.root, 'demo_banner', 'on')
         with self.assertRaises(RuntimeError):
-            deploy.rollback(self.root)
+            deploy.rollback(self.root, 'backend')
+
+    def test_rollback_targets_the_requested_component_not_the_last_deployed(self):
+        self.execute('backend', sequence=10)
+        self.execute('frontend', sequence=11)
+        self.calls.clear()
+        deploy.rollback(self.root, 'backend')
+        self.assertIn('BACKEND_IMAGE=' + image('backend', 'a') + '\n', self.env())
+        self.assertIn('WEB_IMAGE=' + image('frontend') + '\n', self.env())
+        self.assertEqual([c[-1] for c in self.calls if 'up' in c], ['backend'])
+
+    def test_second_rollback_undoes_the_first(self):
+        self.execute()
+        deploy.rollback(self.root, 'backend')
+        deploy.rollback(self.root, 'backend')
+        self.assertIn('BACKEND_IMAGE=' + image('backend') + '\n', self.env())
+
+    def test_rollback_of_a_component_never_deployed_is_refused(self):
+        self.execute('backend')
+        before = self.env()
+        with self.assertRaises(RuntimeError):
+            deploy.rollback(self.root, 'frontend')
+        self.assertEqual(self.env(), before)
+
+    def test_rollback_refuses_when_env_was_changed_by_hand(self):
+        self.execute()
+        edited = self.env().replace(image('backend'), image('backend', 'c'))
+        (self.root / '.env.production').write_text(edited)
+        with self.assertRaises(RuntimeError):
+            deploy.rollback(self.root, 'backend')
+        self.assertEqual(self.env(), edited)
+
+    def test_rollback_refuses_when_another_component_blocked_the_environment(self):
+        self.execute('backend', sequence=10)
+        with patch.object(deploy, 'http_checks', side_effect=[RuntimeError('HTTP failure')] * 12), patch.object(deploy.time, 'sleep'):
+            with self.assertRaises(RuntimeError):
+                self.execute('frontend', sequence=11)
+        before = self.env()
+        with self.assertRaises(RuntimeError):
+            deploy.rollback(self.root, 'backend')
+        self.assertEqual(self.env(), before)
+        self.assertTrue((self.root / 'DEPLOYMENT_BLOCKED.json').exists())
 
     def test_cli_keeps_the_ci_form_and_adds_subcommands(self):
         self.assertEqual(deploy.parse_args(['backend', image('backend'), SHA, '3'])[0], 'deploy')
         command, args = deploy.parse_args(['flag', 'demo_banner', 'off', '--environment', 'staging'])
         self.assertEqual((command, args.name, args.value, args.environment), ('flag', 'demo_banner', 'off', 'staging'))
-        command, args = deploy.parse_args(['rollback'])
-        self.assertEqual((command, args.environment), ('rollback', 'production'))
+        command, args = deploy.parse_args(['rollback', 'frontend'])
+        self.assertEqual((command, args.component, args.environment), ('rollback', 'frontend', 'production'))
+        with patch('sys.stderr'), self.assertRaises(SystemExit):
+            deploy.parse_args(['rollback'])
 
 
 if __name__ == '__main__':
