@@ -28,6 +28,7 @@ class DeploymentTests(unittest.TestCase):
         (self.root / '.env.production').write_text(self.original)
         (self.root / 'compose.production.yaml').write_text('name: fintech-prod\n')
         self.calls = []
+        self.inputs = []
         self.failure = None
         self.project = 'fintech-prod'
         self.addCleanup(patch.stopall)
@@ -41,6 +42,8 @@ class DeploymentTests(unittest.TestCase):
 
     def run_command(self, args, **kwargs):
         self.calls.append(args)
+        if kwargs.get('input_path'):
+            self.inputs.append(Path(kwargs['input_path']))
         if self.failure and self.failure in args:
             raise RuntimeError('Simulated failure')
         if 'ps' in args:
@@ -329,12 +332,68 @@ class FlagAndRollbackTests(DeploymentTests):
         self.assertEqual(self.env(), before)
         self.assertTrue((self.root / 'DEPLOYMENT_BLOCKED.json').exists())
 
+    def test_rollback_with_database_restore(self):
+        self.execute()
+        source = next((self.root / 'releases').glob('*-backend-10')) / 'database.dump'
+        self.calls.clear()
+        deploy.rollback(self.root, 'backend', 'production', True)
+        self.assertIn('BACKEND_IMAGE=' + image('backend', 'a') + '\n', self.env())
+        # Backend stopped, current DB dumped, then the pre-deploy dump restored, then the old image started.
+        steps = [next(i for i, c in enumerate(self.calls) if match(c))
+                 for match in (lambda c: 'stop' in c and 'backend' in c,
+                               lambda c: any('pg_dump' in a for a in c),
+                               lambda c: deploy.RESTORE_SCRIPT in c,
+                               lambda c: 'up' in c)]
+        self.assertEqual(steps, sorted(steps))
+        self.assertEqual(self.inputs, [source])
+        rollback = json.loads((self.root / 'release-current.json').read_text())
+        self.assertEqual(rollback['database_restored_from'], source.parent.name)
+        self.assertTrue((self.root / 'releases' / rollback['release'] / 'before-restore.dump').stat().st_size > 0)
+        self.assertFalse(any('migrate' in c for c in self.calls))
+
+    def test_database_restore_is_refused_without_a_deployment_dump(self):
+        self.execute('frontend')
+        with self.assertRaises(RuntimeError):
+            deploy.rollback(self.root, 'frontend', 'production', True)
+        self.execute('backend', sequence=11)
+        next((self.root / 'releases').glob('*-backend-11')).joinpath('database.dump').unlink()
+        with self.assertRaises(RuntimeError):
+            deploy.rollback(self.root, 'backend', 'production', True)
+        self.assertFalse((self.root / 'DEPLOYMENT_BLOCKED.json').exists())
+        # Undoing a rollback has no dump of its own: only a deployment can be undone with a restore.
+        self.execute('backend', sequence=12)
+        deploy.rollback(self.root, 'backend')
+        with self.assertRaises(RuntimeError):
+            deploy.rollback(self.root, 'backend', 'production', True)
+        self.assertEqual(json.loads((self.root / 'release-current.json').read_text())['kind'], 'rollback')
+        self.assertFalse((self.root / 'DEPLOYMENT_BLOCKED.json').exists())
+        self.assertFalse(any(deploy.RESTORE_SCRIPT in c for c in self.calls))
+
+    def test_failed_restore_blocks_and_plain_rollback_recovers(self):
+        self.execute()
+        current = self.env()
+        self.failure = deploy.RESTORE_SCRIPT
+        with self.assertRaises(RuntimeError):
+            deploy.rollback(self.root, 'backend', 'production', True)
+        self.assertEqual(self.env(), current)
+        self.assertTrue((self.root / 'DEPLOYMENT_BLOCKED.json').exists())
+        with self.assertRaises(RuntimeError):
+            deploy.set_flag(self.root, 'demo_banner', 'on')
+        # The restore ran in one transaction, so the DB is untouched: restart the current image.
+        self.failure = None
+        deploy.rollback(self.root, 'backend')
+        self.assertEqual(self.env(), current)
+        self.assertFalse((self.root / 'DEPLOYMENT_BLOCKED.json').exists())
+
     def test_cli_keeps_the_ci_form_and_adds_subcommands(self):
         self.assertEqual(deploy.parse_args(['backend', image('backend'), SHA, '3'])[0], 'deploy')
         command, args = deploy.parse_args(['flag', 'demo_banner', 'off', '--environment', 'staging'])
         self.assertEqual((command, args.name, args.value, args.environment), ('flag', 'demo_banner', 'off', 'staging'))
         command, args = deploy.parse_args(['rollback', 'frontend'])
         self.assertEqual((command, args.component, args.environment), ('rollback', 'frontend', 'production'))
+        self.assertFalse(args.restore_database)
+        command, args = deploy.parse_args(['rollback', 'backend', '--restore-database', '--environment', 'staging'])
+        self.assertEqual((args.component, args.restore_database, args.environment), ('backend', True, 'staging'))
         with patch('sys.stderr'), self.assertRaises(SystemExit):
             deploy.parse_args(['rollback'])
 

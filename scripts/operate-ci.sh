@@ -28,6 +28,13 @@ case "$OPERATION" in
     [[ "${COMPONENT:-}" =~ ^(backend|frontend)$ ]] || { echo "::error::Invalid component"; exit 1; }
     remote_args="rollback $COMPONENT --environment $DEPLOY_ENVIRONMENT"
     summary="Rollback of $COMPONENT to its previous image"
+    if [[ "${RESTORE_DATABASE:-false}" == true ]]; then
+      # Data written since the deployment is lost: only the backend, and only with the environment typed.
+      [[ "$COMPONENT" == backend ]] || { echo "::error::Only the backend has a database to restore"; exit 1; }
+      [[ "${CONFIRM:-}" == "$DEPLOY_ENVIRONMENT" ]] || { echo "::error::Type the environment name in «confirm» to restore the database"; exit 1; }
+      remote_args="rollback $COMPONENT --restore-database --environment $DEPLOY_ENVIRONMENT"
+      summary="Rollback of $COMPONENT to its previous image, database restored to before that deployment"
+    fi
     ;;
   *) echo "::error::Unknown OPERATION"; exit 1 ;;
 esac

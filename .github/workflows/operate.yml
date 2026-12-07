@@ -21,6 +21,14 @@ on:
         type: choice
         options: [backend, frontend]
         default: backend
+      restore_database:
+        description: "Restaurar també la BD a abans del desplegament que es desfà (només «rollback» del backend; es perden les dades escrites des de llavors)"
+        type: boolean
+        default: false
+      confirm:
+        description: "Per restaurar la BD, escriu el nom de l'entorn (staging o production)"
+        type: string
+        required: false
       flag:
         description: "Nom del flag (només per a «flag»)"
         type: string
@@ -54,6 +62,8 @@ jobs:
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
           OPERATION: ${{ inputs.operation }}
           COMPONENT: ${{ inputs.component }}
+          RESTORE_DATABASE: ${{ inputs.restore_database }}
+          CONFIRM: ${{ inputs.confirm }}
           FLAG_NAME: ${{ inputs.flag }}
           FLAG_VALUE: ${{ inputs.value }}
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}

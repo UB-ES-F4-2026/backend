@@ -3,7 +3,7 @@
 
     deploy.py <component> <image> <revision> <sequence> [--environment E]   (CI)
     deploy.py flag <name> <on|off|developers|0-100|default> [--environment E]
-    deploy.py rollback <backend|frontend> [--environment E]
+    deploy.py rollback <backend|frontend> [--restore-database] [--environment E]
 """
 import argparse
 import hashlib
@@ -54,14 +54,49 @@ def replace_image(text, component, image):
     return re.sub(r'^' + KEYS[component] + r'=.+$', KEYS[component] + '=' + image, text, flags=re.M)
 
 
-def run(args, *, output=None, timeout=300):
+def run(args, *, output=None, input_path=None, timeout=300):
     # Never echo subprocess output: configuration, migrations and DB tools may
     # include credentials or row contents in errors. Diagnose privately on host.
-    result = subprocess.run(args, stdin=subprocess.DEVNULL,
-                            stdout=output or subprocess.PIPE, stderr=subprocess.PIPE,
-                            timeout=timeout, check=False)
+    with (open(input_path, 'rb') if input_path else open(os.devnull, 'rb')) as stdin:
+        result = subprocess.run(args, stdin=stdin,
+                                stdout=output or subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=timeout, check=False)
     require(result.returncode == 0, 'Command failed: ' + args[0] + ' (output withheld)')
     return result.stdout.decode() if output is None else ''
+
+
+# Replaces the whole database with a dump in ONE transaction: if pg_restore or any statement
+# fails, psql rolls everything back and the database stays as it was. Objects created after the
+# dump (new tables of a newer migration) disappear with the schema, so the next deploy can
+# migrate again. If pg_restore fails midway, the RAISE makes psql abort instead of committing
+# a partial restore.
+RESTORE_SCRIPT = (
+    '{ printf "DROP SCHEMA public CASCADE;\\nCREATE SCHEMA public;\\n"; '
+    'pg_restore --no-owner --no-privileges -f - '
+    '|| printf "DO \\$\\$ BEGIN RAISE EXCEPTION \'pg_restore failed\'; END \\$\\$;\\n"; } '
+    '| psql -X -q -v ON_ERROR_STOP=1 --single-transaction -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+)
+
+
+def backup_database(dc, path):
+    """Private custom-format dump of the project database, checked to be a readable archive."""
+    with path.open('xb') as backup:
+        run(dc + ['exec', '-T', 'db', 'sh', '-c',
+                  'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc'], output=backup)
+    require(path.stat().st_size > 0, 'Empty database backup')
+    check_archive(dc, path)
+
+
+def check_archive(dc, path):
+    # Check the archive structure, not a substitute for a restore drill.
+    with path.open('rb') as backup:
+        result = subprocess.run(dc + ['exec', '-T', 'db', 'pg_restore', '--list'],
+                                stdin=backup, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
+        require(result.returncode == 0, 'Backup archive validation failed')
+
+
+def restore_database(dc, path):
+    run(dc + ['exec', '-T', 'db', 'sh', '-c', RESTORE_SCRIPT], input_path=path, timeout=1800)
 
 
 def write_json(path, value):
@@ -198,15 +233,7 @@ def deploy(root, component, image, revision, sequence, environment='production')
         if component == 'backend':
             print('Stopping backend; taking a private database backup', flush=True)
             run(dc_base + ['stop', 'backend'])
-            with (archive / 'database.dump').open('xb') as backup:
-                run(dc_base + ['exec', '-T', 'db', 'sh', '-c',
-                               'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc'], output=backup)
-            require((archive / 'database.dump').stat().st_size > 0, 'Empty database backup')
-            # Check the archive structure, not a substitute for a restore drill.
-            with (archive / 'database.dump').open('rb') as backup:
-                result = subprocess.run(dc_base + ['exec', '-T', 'db', 'pg_restore', '--list'],
-                                        stdin=backup, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
-                require(result.returncode == 0, 'Backup archive validation failed')
+            backup_database(dc_base, archive / 'database.dump')
             print('Applying migrations', flush=True)
             run(dc + ['run', '--rm', '-T', '--interactive=false', '--no-deps', 'migrate'])
         start_and_check(dc, component, port)
@@ -223,8 +250,12 @@ def deploy(root, component, image, revision, sequence, environment='production')
         raise
 
 
-def apply_env_change(root, settings, env, new_text, component, record):
-    """Recreate one service with a changed .env, same images; keep the old .env until checks pass."""
+def apply_env_change(root, settings, env, new_text, component, record, before_start=None):
+    """Recreate one service with a changed .env; keep the old .env until checks pass.
+
+    `before_start(archive, dc)` runs after the marker is written and before the service starts:
+    a failure there also leaves the environment blocked.
+    """
     port = web_port(new_text)
     candidate = root / '.env.candidate'
     candidate.write_text(new_text)
@@ -240,6 +271,8 @@ def apply_env_change(root, settings, env, new_text, component, record):
     marker = root / 'DEPLOYMENT_BLOCKED.json'
     write_json(marker, record)
     try:
+        if before_start:
+            before_start(archive, dc)
         start_and_check(dc, component, port)
         candidate.replace(env)
         record['status'] = 'success'
@@ -285,12 +318,17 @@ def last_image_change(root, component):
     return records[-1]
 
 
-def rollback(root, component, environment='production'):
+def rollback(root, component, environment='production', restore_database_dump=False):
     """Put back the image that ran before the last change of one component (or before the failed one).
 
-    Only that component's image changes: database migrations stay applied, so it relies on
-    releases that only add schema. Feature flags and secrets in the .env are kept as they are now.
+    By default only that component's image changes: migrations stay applied, so it relies on the
+    previous image working with the current schema. Feature flags and secrets in the .env are kept.
     Running it twice undoes the first rollback.
+
+    With `restore_database_dump` (backend only), the database also goes back to the dump taken just
+    before the deployment being undone: everything written since then is lost. The current database
+    is dumped first (`before-restore.dump` in the rollback's release folder) and the restore runs in
+    one transaction.
     """
     require(environment in ENVIRONMENTS, 'Unknown environment')
     require(component in KEYS, 'Unknown component')
@@ -315,11 +353,29 @@ def rollback(root, component, environment='production'):
     target = last['previous'][key]
     require(re.fullmatch(r'ghcr.io/ub-es-f4-2026/' + component + r'@sha256:[a-f0-9]{64}', target),
             'Recorded previous image is not a digest')
-    if component == 'backend':
+    details = {'kind': 'rollback', 'rolled_back': last['release'], 'previous': current,
+               'images': {**current, key: target}}
+    before_start = None
+    if restore_database_dump:
+        require(component == 'backend', 'Only the backend has a database to restore')
+        # Only a deployment took a dump before changing the schema; undoing a rollback has none.
+        require(last.get('kind', 'deploy') == 'deploy', 'The last backend change was not a deployment; no dump to restore')
+        source = root / 'releases' / last['release'] / 'database.dump'
+        require(source.is_file() and source.stat().st_size > 0, 'No database dump recorded for ' + last['release'])
+        details['database_restored_from'] = last['release']
+        details['safety_backup'] = 'before-restore.dump'
+        print('Restoring the database to its state before ' + last['release'] +
+              '; changes written since then are lost (kept in before-restore.dump).', flush=True)
+
+        def before_start(archive, dc):
+            run(dc + ['stop', 'backend'])
+            backup_database(dc, archive / 'before-restore.dump')
+            check_archive(dc, source)
+            restore_database(dc, source)
+    elif component == 'backend':
         print('Note: migrations are not reverted; the previous backend runs on the current schema.', flush=True)
     record = apply_env_change(root, settings, env, replace_image(text, component, target), component,
-                              {'kind': 'rollback', 'rolled_back': last['release'], 'previous': current,
-                               'images': {**current, key: target}})
+                              details, before_start)
     state = json.loads(manifest.read_text()) if manifest.exists() else {'sequences': {}}
     # Sequences stay: a newer CI run may still deploy over the rollback; an older one may not.
     write_json(manifest, {**record, 'sequences': state.get('sequences', {})})
@@ -337,6 +393,8 @@ def parse_args(argv):
     if argv[:1] == ['rollback']:
         parser = argparse.ArgumentParser(prog='deploy.py rollback')
         parser.add_argument('component', choices=KEYS)
+        parser.add_argument('--restore-database', action='store_true',
+                            help='also restore the dump taken before the deployment being undone (data loss)')
         parser.add_argument('--environment', **environment)
         return 'rollback', parser.parse_args(argv[1:])
     parser = argparse.ArgumentParser()
@@ -369,7 +427,7 @@ def main():
         if command == 'flag':
             set_flag(root, args.name, args.value, args.environment)
         elif command == 'rollback':
-            rollback(root, args.component, args.environment)
+            rollback(root, args.component, args.environment, args.restore_database)
         else:
             deploy(root, args.component, args.image, args.revision, args.sequence, args.environment)
 
