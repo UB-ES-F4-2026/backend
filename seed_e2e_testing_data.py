@@ -444,7 +444,8 @@ e2e_accounts = [
         "email": FLOWS_PROMOTER_EMAIL,
         "first_name": "Flor",
         "last_name": None,
-        "deposit_cents": 0,
+        # Exactament l'aportació inicial de «Coliving Poble Sec» (US03.2).
+        "deposit_cents": 100_000,
         "promoting_entity": {"legal_name": "Promotora de Flujos E2E S.L."},
     },
 ]
@@ -681,6 +682,31 @@ e2e_opportunities = [
             "pre_investment_valuation_cents": 270_000_000,
         },
     },
+    # Flux de la US03.2: s'hi compromet i es retira saldo. L'objectiu és prou alt perquè
+    # cap reintent la completi, i l'aportació inicial de la promotora no es pot retirar.
+    {
+        "owner": FLOWS_PROMOTER_EMAIL,
+        "type": "real_estate",
+        "title": "Coliving Poble Sec",
+        "description": "Reforma de un edificio de oficinas en un coliving de treinta habitaciones.",
+        "location": e2e_location("Barcelona", "Barcelona"),
+        "target_amount_cents": 50_000_000,
+        "minimum_contribution_cents": 10_000,
+        "deadline": deadline_in(60),
+        "initial_contribution_cents": 100_000,
+        "published_days_ago": 2,
+        "real_estate": {
+            "purpose": "acquisition_and_renovation",
+            "intended_use": "rental",
+            "asset_type": "residential",
+            "surface_m2": "1250.00",
+            "planned_housing_units": 30,
+            "estimated_works_end": date_in(300),
+            "estimated_rental_start": date_in(330),
+            "public_latitude": "41.373000",
+            "public_longitude": "2.162000",
+        },
+    },
     *near_funded_twins(
         "Ático Último Tramo",
         "Reforma de un ático para alquiler. Solo faltan 500,00 € para completar la financiación.",
@@ -736,12 +762,19 @@ e2e_commitments = [
     (INVESTOR_EMAIL, "Piso en Girona", 10_000),
 ]
 
+# Compromisos que se crean y se retiran enseguida por la API: quedan guardados
+# con `retired_at` pero no cuentan en ningún saldo, capital ni «Mis inversiones».
+# Netos de cero, no cambian ninguna de las cifras esperadas de abajo.
+e2e_retired_commitments = [
+    (INVESTOR_EMAIL, "Piso en Girona", 20_000),
+]
+
 # Estado que debe quedar tras el seed; `verify_e2e_data` lo comprueba por la API.
 E2E_EXPECTED_WALLETS = {
     CAPITAL_EMAIL: (0, 93_630_000),
     INVESTOR_EMAIL: (123_456, 195_000),
     PORTFOLIO_PROMOTER_EMAIL: (300_000, 500_000),
-    FLOWS_PROMOTER_EMAIL: (0, 0),
+    FLOWS_PROMOTER_EMAIL: (0, 100_000),
 }
 E2E_EXPECTED_PORTFOLIO_SUMMARY = {
     "committed_cents": 26_175_000,
@@ -754,12 +787,21 @@ E2E_EXPECTED_INVESTMENTS_SUMMARY = {
     "commitments_count": 5,
     "in_funding_count": 3,
 }
+# Compromisos retirables en «Mis inversiones»: los de oportunidades en financiación,
+# salvo la aportación inicial de la entidad promotora, que nunca se puede retirar.
+# `promotora.flujos.e2e` té l'aportació inicial d'una oportunitat en finançament (US03.2 c8).
+E2E_EXPECTED_RETIRABLE_COUNT = {
+    INVESTOR_EMAIL: 3,
+    PORTFOLIO_PROMOTER_EMAIL: 0,
+    FLOWS_PROMOTER_EMAIL: 0,
+}
 E2E_EXPECTED_COMMITTED = {
     "Piso en Girona": 3_000_000,
     "Parcela Rústica Cadí": 0,
     "Cervecera artesana en Girona": 18_450_000,
     "Residencial Riera Alta": 4_500_000,
     "Movilidad Eléctrica Garraf": 18_450_000,
+    "Coliving Poble Sec": 100_000,
     **{f"Ático Último Tramo {number}": 4_950_000 for number in (1, 2, 3)},
     **{f"Biotech Ronda Final {number}": 9_950_000 for number in (1, 2, 3)},
 }
@@ -1157,6 +1199,22 @@ def commit_e2e_funds(client: httpx.Client, backend_url: str, block: dict) -> Non
         fail_unless(response, 201, f"Comprometer {amount_cents} céntimos en «{title}»")
     print(f"✅ Compromisos E2E creados: {len(e2e_commitments)}")
 
+    for email, title, amount_cents in e2e_retired_commitments:
+        opportunity_id = block["opportunity_ids"][title]
+        response = client.post(
+            f"{backend_url}/api/opportunities/{opportunity_id}/commitments",
+            json={"amount_cents": amount_cents},
+            headers=block["sessions"][email],
+        )
+        fail_unless(response, 201, f"Comprometer {amount_cents} céntimos en «{title}»")
+        commitment_id = response.json()["commitment"]["id"]
+        response = client.post(
+            f"{backend_url}/api/opportunities/{opportunity_id}/commitments/{commitment_id}/retire",
+            headers=block["sessions"][email],
+        )
+        fail_unless(response, 200, f"Retirar el compromiso {commitment_id} de «{title}»")
+    print(f"✅ Compromisos E2E retirados: {len(e2e_retired_commitments)}")
+
     now = datetime.now(UTC)
     # Vencida hace dos días; cerrada ahora mismo.
     moments = {"expired": now - timedelta(days=2), "closed": now, "rejected": None}
@@ -1210,6 +1268,13 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
     expect("Resumen de «Mis oportunidades»", portfolio["summary"], E2E_EXPECTED_PORTFOLIO_SUMMARY)
     investments = get("/api/me/commitments", INVESTOR_EMAIL)
     expect("Resumen de «Mis inversiones»", investments["summary"], E2E_EXPECTED_INVESTMENTS_SUMMARY)
+    for email, retirable in E2E_EXPECTED_RETIRABLE_COUNT.items():
+        commitments = get("/api/me/commitments", email)["commitments"]
+        expect(
+            f"Compromisos retirables de {email}",
+            sum(item["can_retire"] for item in commitments),
+            retirable,
+        )
 
     catalog = {item["title"]: item for item in get("/api/opportunities")}
     for title, committed in E2E_EXPECTED_COMMITTED.items():

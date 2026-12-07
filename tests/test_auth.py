@@ -111,12 +111,18 @@ class AuthTest(unittest.TestCase):
         response = self.login(email.lower())
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["email"], email.lower())
+        self.assertNotIn("entity", response.json())
 
         # The client sends the cookie back on its own.
         response = self.client.get("/api/auth/me")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["email"], email.lower())
-        self.assertFalse(response.json()["is_promoter"])
+        me_body = response.json()
+        self.assertEqual(me_body["email"], email.lower())
+        self.assertEqual(me_body["first_name"], "Ana")
+        self.assertEqual(me_body["last_name"], "Example")
+        self.assertEqual(me_body["phone"], "+34612345678")
+        self.assertFalse(me_body["is_promoter"])
+        self.assertIsNone(me_body["entity"])
 
     def test_register_promoter_and_identify_account_after_login(self):
         email = self.new_email()
@@ -141,7 +147,16 @@ class AuthTest(unittest.TestCase):
         login = self.login(email)
         self.assertEqual(login.status_code, 200)
         self.assertTrue(login.json()["is_promoter"])
-        self.assertTrue(self.client.get("/api/auth/me").json()["is_promoter"])
+        me_body = self.client.get("/api/auth/me").json()
+        self.assertTrue(me_body["is_promoter"])
+        self.assertEqual(
+            me_body["entity"],
+            {
+                "legal_name": "Promocions SL",
+                "founding_year": 2018,
+                "location": "Barcelona",
+            },
+        )
 
     def test_register_promoter_without_optional_year_or_location(self):
         response = self.register(
@@ -157,6 +172,15 @@ class AuthTest(unittest.TestCase):
             self.assertIsNotNone(entity)
             self.assertIsNone(entity.founding_year)
             self.assertIsNone(entity.location)
+        self.login(response.json()["email"])
+        self.assertEqual(
+            self.client.get("/api/auth/me").json()["entity"],
+            {
+                "legal_name": "Promocions SL",
+                "founding_year": None,
+                "location": None,
+            },
+        )
 
     def test_register_promoter_requires_legal_name(self):
         for entity_data in ({}, {"legal_name": "   "}):
