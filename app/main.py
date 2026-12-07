@@ -9,6 +9,7 @@ from app.api.routes import (
     announcements,
     auth,
     commitments,
+    notifications,
     opportunities,
     promoting_entity,
     wallet,
@@ -28,6 +29,7 @@ app.include_router(announcements.router)
 app.include_router(auth.router)
 app.include_router(commitments.router)
 app.include_router(commitments.me_router)
+app.include_router(notifications.router)
 app.include_router(opportunities.router)
 app.include_router(opportunities.me_router)
 app.include_router(promoting_entity.router)
