@@ -5,10 +5,9 @@ pertany a una sola categoria, i la categoria surt de l'estat de finançament
 (`funding_status`), de manera que el panell i la resta de pantalles no es
 contradiuen.
 
-Encara no hi ha estat d'«adquisició completada» ni de «campanya fallida
-gestionada»: fins que la US07.2 i la US07.4 els afegeixin, una oportunitat
-finançada o vençuda continua pendent. Quan arribin, només cal estrènyer
-`pending_acquisition` i `failed_campaign`.
+Les adquisicions amb `acquisition_completed_at` ja no són pendents. La #148
+informarà aquest marcador dins de la transacció de compleció. Les campanyes
+fallides continuen pendents fins que la US07.4 incorpori la seva resolució.
 """
 from datetime import datetime
 from enum import Enum
@@ -43,6 +42,7 @@ def pending_acquisition() -> ColumnElement[bool]:
     return and_(
         Opportunity.status == OpportunityStatus.PUBLISHED,
         Opportunity.committed_cents >= Opportunity.target_amount_cents,
+        Opportunity.acquisition_completed_at.is_(None),
     )
 
 
@@ -62,6 +62,8 @@ def pending_activity(now: datetime) -> ColumnElement[bool]:
 
 def activity_of(opportunity: Opportunity, now: datetime) -> ModerationActivity | None:
     """Categoria de la tasca pendent de l'oportunitat; `None` si no en té cap."""
+    if opportunity.acquisition_completed_at is not None:
+        return None
     return ACTIVITY_BY_FUNDING_STATUS.get(funding_status(opportunity, now))
 
 

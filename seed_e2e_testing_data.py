@@ -1355,6 +1355,27 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
     )
     expect("Panel de moderación para una cuenta no moderadora", forbidden.status_code, 403)
 
+    acquisitions = get("/api/moderation/acquisitions", MODERATOR_EMAIL)
+    expected_pending_ids = {
+        item["opportunity_id"] for item in panel["activities"]
+        if item["activity_type"] == "pending_acquisition"
+    }
+    expect("Adquisicions pendents coherents amb el panell",
+           {item["id"] for item in acquisitions}, expected_pending_ids)
+    expect("Adquisició finançada disponible per a moderació",
+           "Nave Logística Objetivo Cumplido" in {item["title"] for item in acquisitions}, True)
+    for item in acquisitions:
+        expect("Imports de la targeta d’adquisició", item["committed_cents"] >= item["target_amount_cents"], True)
+        detail = get(f"/api/moderation/opportunities/{item['id']}", MODERATOR_EMAIL)
+        expect("Detall consultable de l’adquisició", detail["id"], item["id"])
+    pending_id = block["opportunity_ids"]["Coworking Pendiente de Revisión"]
+    detail = get(f"/api/moderation/opportunities/{pending_id}", MODERATOR_EMAIL)
+    expect("Detall no públic consultable pel moderador", detail["status"], "draft")
+    for path in ("/api/moderation/acquisitions", f"/api/moderation/opportunities/{pending_id}"):
+        expect("Consulta de moderació protegida", client.get(
+            f"{backend_url}{path}", headers=block["sessions"][INVESTOR_EMAIL],
+        ).status_code, 403)
+
     for name, kind in (("Ático Último Tramo", "real_estate"), ("Biotech Ronda Final", "equity")):
         twins = get("/api/opportunities", name=name, type=kind)
         expect(f"Gemelas «{name}» disponibles", len(twins), 3)
