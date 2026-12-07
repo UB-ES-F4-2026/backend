@@ -444,7 +444,8 @@ e2e_accounts = [
         "email": FLOWS_PROMOTER_EMAIL,
         "first_name": "Flor",
         "last_name": None,
-        "deposit_cents": 0,
+        # Exactament l'aportació inicial de «Coliving Poble Sec» (US03.2).
+        "deposit_cents": 100_000,
         "promoting_entity": {"legal_name": "Promotora de Flujos E2E S.L."},
     },
 ]
@@ -681,6 +682,31 @@ e2e_opportunities = [
             "pre_investment_valuation_cents": 270_000_000,
         },
     },
+    # Flux de la US03.2: s'hi compromet i es retira saldo. L'objectiu és prou alt perquè
+    # cap reintent la completi, i l'aportació inicial de la promotora no es pot retirar.
+    {
+        "owner": FLOWS_PROMOTER_EMAIL,
+        "type": "real_estate",
+        "title": "Coliving Poble Sec",
+        "description": "Reforma de un edificio de oficinas en un coliving de treinta habitaciones.",
+        "location": e2e_location("Barcelona", "Barcelona"),
+        "target_amount_cents": 50_000_000,
+        "minimum_contribution_cents": 10_000,
+        "deadline": deadline_in(60),
+        "initial_contribution_cents": 100_000,
+        "published_days_ago": 2,
+        "real_estate": {
+            "purpose": "acquisition_and_renovation",
+            "intended_use": "rental",
+            "asset_type": "residential",
+            "surface_m2": "1250.00",
+            "planned_housing_units": 30,
+            "estimated_works_end": date_in(300),
+            "estimated_rental_start": date_in(330),
+            "public_latitude": "41.373000",
+            "public_longitude": "2.162000",
+        },
+    },
     *near_funded_twins(
         "Ático Último Tramo",
         "Reforma de un ático para alquiler. Solo faltan 500,00 € para completar la financiación.",
@@ -748,7 +774,7 @@ E2E_EXPECTED_WALLETS = {
     CAPITAL_EMAIL: (0, 93_630_000),
     INVESTOR_EMAIL: (123_456, 195_000),
     PORTFOLIO_PROMOTER_EMAIL: (300_000, 500_000),
-    FLOWS_PROMOTER_EMAIL: (0, 0),
+    FLOWS_PROMOTER_EMAIL: (0, 100_000),
 }
 E2E_EXPECTED_PORTFOLIO_SUMMARY = {
     "committed_cents": 26_175_000,
@@ -763,13 +789,19 @@ E2E_EXPECTED_INVESTMENTS_SUMMARY = {
 }
 # Compromisos retirables en «Mis inversiones»: los de oportunidades en financiación,
 # salvo la aportación inicial de la entidad promotora, que nunca se puede retirar.
-E2E_EXPECTED_RETIRABLE_COUNT = {INVESTOR_EMAIL: 3, PORTFOLIO_PROMOTER_EMAIL: 0}
+# `promotora.flujos.e2e` té l'aportació inicial d'una oportunitat en finançament (US03.2 c8).
+E2E_EXPECTED_RETIRABLE_COUNT = {
+    INVESTOR_EMAIL: 3,
+    PORTFOLIO_PROMOTER_EMAIL: 0,
+    FLOWS_PROMOTER_EMAIL: 0,
+}
 E2E_EXPECTED_COMMITTED = {
     "Piso en Girona": 3_000_000,
     "Parcela Rústica Cadí": 0,
     "Cervecera artesana en Girona": 18_450_000,
     "Residencial Riera Alta": 4_500_000,
     "Movilidad Eléctrica Garraf": 18_450_000,
+    "Coliving Poble Sec": 100_000,
     **{f"Ático Último Tramo {number}": 4_950_000 for number in (1, 2, 3)},
     **{f"Biotech Ronda Final {number}": 9_950_000 for number in (1, 2, 3)},
 }
