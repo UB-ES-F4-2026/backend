@@ -38,6 +38,13 @@ Implementes canvis a l'API: rutes, esquemes, models, migracions i tests. Treball
 - Errors amb `HTTPException` i `detail` curt en anglès; el frontend els tradueix a missatges d'usuari. Codis: 401 sessió, 403 recurs d'un altre usuari, 404 no trobat, 409 conflicte d'unicitat; 422 el posa Pydantic.
 - La sessió de BD arriba per `DbSession`. Les escriptures fan `commit()` explícit i capturen `IntegrityError` amb `rollback()`.
 
+### Feature flags
+
+- Una funcionalitat incompleta es fusiona darrere d'un flag declarat a `FLAGS` (`app/core/feature_flags.py`) amb `reference` (la història d'usuari, el requisit tècnic o la issue que amaga: `US06`, `TR07`, `#62`) i `expires`. La prova `test_no_flag_has_expired` falla quan caduca: s'elimina el flag o se'n justifica la pròrroga a la PR.
+- El backend decideix: `GET /api/feature-flags` retorna només booleans per a l'usuari, i les rutes de la funcionalitat depenen de `require_flag("<nom>")` (404 mentre és apagat). Amagar-la al frontend no la protegeix.
+- Quan el flag és `on` a tots els entorns, una PR l'elimina del codi i del registre.
+- Una migració s'aplica encara que el flag estigui apagat: les migracions d'una release només **afegeixen** (taules, columnes nul·lables o amb `server_default`). Eliminar o reanomenar va en una release posterior, quan cap codi desplegat ho fa servir. Així el rollback d'imatge sempre pot tornar a la versió anterior.
+
 ### Esquemes
 
 - `XRead` amb `model_config = ConfigDict(from_attributes=True)`; `XCreate` amb restriccions a `Field` (`min_length`, `gt`, …).

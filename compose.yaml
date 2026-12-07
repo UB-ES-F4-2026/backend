@@ -29,6 +29,9 @@ services:
       <<: *database-environment
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      # Opcionals: sense valor, cada flag pren el seu default (app/core/feature_flags.py).
+      FEATURE_FLAGS: ${FEATURE_FLAGS:-}
+      FEATURE_DEVELOPERS: ${FEATURE_DEVELOPERS:-}
     depends_on:
       db:
         condition: service_healthy

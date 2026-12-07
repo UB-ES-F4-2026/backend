@@ -12,6 +12,9 @@ x-backend-environment: &backend-environment
   <<: *database-environment
   STRIPE_SECRET_KEY: ""
   STRIPE_WEBHOOK_SECRET: ""
+  # Els tests fixen la seva pròpia configuració de flags; l'entorn no n'activa cap.
+  FEATURE_FLAGS: ""
+  FEATURE_DEVELOPERS: ""
 
 services:
   db:

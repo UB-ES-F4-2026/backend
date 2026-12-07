@@ -13,6 +13,9 @@ x-backend-env: &backend-env
   <<: *db-env
   STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:?Required}
   STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:?Required}
+  # Estat dels feature flags de l'entorn; es canvia amb `deploy.py flag`, mai amb un desplegament.
+  FEATURE_FLAGS: ${FEATURE_FLAGS:-}
+  FEATURE_DEVELOPERS: ${FEATURE_DEVELOPERS:-}
 
 x-logging: &logging
   driver: json-file

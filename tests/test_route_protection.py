@@ -17,6 +17,10 @@ PUBLIC_ROUTES = {
     ("GET", "/api/opportunities/{opportunity_id}"),
     ("GET", "/api/opportunities/{opportunity_id}/images/{image_id}"),
     ("GET", "/api/promotingentity"),
+    # Els visitants també reben flags (tots apagats tret dels que estan a `on`).
+    ("GET", "/api/feature-flags"),
+    # Ruta de demostració de l'spike: 404 mentre el flag està apagat.
+    ("GET", "/api/feature-flags/demo"),
 }
 
 

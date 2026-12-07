@@ -8,16 +8,20 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api.routes import (
     auth,
     commitments,
+    feature_flags,
     opportunities,
     promoting_entity,
     wallet,
     webhooks,
 )
+from app.core.feature_flags import current_config
 from app.database import engine
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Un FEATURE_FLAGS mal escrit atura l'arrencada i el desplegament falla a les comprovacions.
+    current_config()
     yield
     engine.dispose()
 
@@ -26,6 +30,7 @@ app = FastAPI(title="Fintech API", version="0.1.0", lifespan=lifespan, docs_url=
 app.include_router(auth.router)
 app.include_router(commitments.router)
 app.include_router(commitments.me_router)
+app.include_router(feature_flags.router)
 app.include_router(opportunities.router)
 app.include_router(opportunities.me_router)
 app.include_router(promoting_entity.router)

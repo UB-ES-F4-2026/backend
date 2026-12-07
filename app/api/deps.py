@@ -6,6 +6,7 @@ from fastapi import Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.feature_flags import FlagConfig, current_config, is_enabled
 from app.core.security import SESSION_COOKIE, hash_session_token
 from app.database import get_db
 from app.models.session import UserSession
@@ -84,3 +85,23 @@ def get_optional_current_user(request: Request, db: DbSession) -> User | None:
 
 
 OptionalCurrentUser = Annotated[User | None, Depends(get_optional_current_user)]
+
+
+def get_flag_config() -> FlagConfig:
+    """Configuració de feature flags del procés; les proves la substitueixen amb `dependency_overrides`."""
+    return current_config()
+
+
+FlagConfigDep = Annotated[FlagConfig, Depends(get_flag_config)]
+
+
+def require_flag(name: str):
+    """Dependència que respon 404 mentre el flag està apagat per a qui fa la petició.
+
+    Amagar un botó al frontend no protegeix res: la ruta comprova el mateix flag.
+    """
+    def dependency(user: OptionalCurrentUser, config: FlagConfigDep) -> None:
+        if not is_enabled(name, user.id if user else None, config):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+    return Depends(dependency)

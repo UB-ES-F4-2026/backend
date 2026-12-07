@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Installed on the server; updates images only, never Compose or the host."""
+"""Installed on the server; updates images and feature flags only, never Compose or the host.
+
+    deploy.py <component> <image> <revision> <sequence> [--environment E]   (CI)
+    deploy.py flag <name> <on|off|developers|0-100|default> [--environment E]
+    deploy.py rollback [--environment E]
+"""
 import argparse
 import hashlib
 import json
@@ -74,6 +79,73 @@ def http_checks(port):
                 require(data.get('database') == 'ok' and data.get('status') == 'ok', 'Database health failed')
 
 
+FLAG_NAME = re.compile(r'[a-z][a-z0-9_]{0,63}')
+FLAG_VALUE = re.compile(r'on|off|developers|default|100|[1-9]?[0-9]')
+
+
+def set_flag_value(text, name, value):
+    """Return the env text with one FEATURE_FLAGS entry changed, and that entry's old value.
+
+    `default` removes the entry, so the flag falls back to the default declared in code.
+    """
+    require(FLAG_NAME.fullmatch(name), 'Invalid flag name')
+    require(FLAG_VALUE.fullmatch(value), 'Invalid flag value')
+    lines = re.findall(r'^FEATURE_FLAGS=(.*)$', text, re.M)
+    require(len(lines) <= 1, 'Expected at most one FEATURE_FLAGS')
+    entries = {}
+    for part in filter(None, (part.strip() for part in (lines[0] if lines else '').split(','))):
+        key, separator, current = part.partition('=')
+        require(separator and FLAG_NAME.fullmatch(key.strip()), 'Invalid FEATURE_FLAGS entry')
+        entries[key.strip()] = current.strip()
+    previous = entries.get(name)
+    if value == 'default':
+        entries.pop(name, None)
+    else:
+        entries[name] = value
+    line = 'FEATURE_FLAGS=' + ','.join(key + '=' + current for key, current in entries.items())
+    if lines:
+        return re.sub(r'^FEATURE_FLAGS=.*$', lambda _: line, text, flags=re.M), previous
+    return text + ('' if text.endswith('\n') or not text else '\n') + line + '\n', previous
+
+
+def web_port(text):
+    port = re.findall(r'^WEB_PORT=(\d+)$', text, re.M)
+    require(len(port) == 1 and 1 <= int(port[0]) <= 65535, 'Invalid WEB_PORT')
+    return port[0]
+
+
+def compose_base(root, settings, env):
+    command = ['docker', 'compose', '-p', settings['project'], '--env-file', str(env)]
+    for name in settings['compose']:
+        command += ['-f', str(root / name)]
+    return command
+
+
+def check_services(dc_base, project):
+    for service in ('db', 'backend', 'caddy'):
+        ids = run(dc_base + ['ps', '-q', service]).split()
+        require(len(ids) == 1, 'Expected running project service: ' + service)
+        info = json.loads(run(['docker', 'inspect', '--format', '{{json .Config.Labels}}', ids[0]]))
+        require(info.get('com.docker.compose.project') == project and info.get('com.docker.compose.service') == service, 'Wrong project/service')
+        health = run(['docker', 'inspect', '--format', '{{.State.OOMKilled}} {{.State.Health.Status}}', ids[0]]).strip()
+        require(health == 'false healthy', 'Unhealthy/OOM service; diagnose before deploying: ' + service)
+
+
+def start_and_check(dc, component, port):
+    service = 'backend' if component == 'backend' else 'caddy'
+    print('Starting ' + service, flush=True)
+    run(dc + ['up', '-d', '--no-deps', '--wait', '--wait-timeout', '180', service])
+    # Retry briefly while the proxy reconnects to a replaced backend.
+    for attempt in range(12):
+        try:
+            http_checks(port)
+            return
+        except Exception:
+            if attempt == 11:
+                raise
+            time.sleep(2)
+
+
 def compose_sha256(root, files):
     digest = hashlib.sha256()
     for name in files:
@@ -96,19 +168,10 @@ def deploy(root, component, image, revision, sequence, environment='production')
     if sequence <= state['sequences'].get(component, 0):
         print('Skipped: this workflow is already deployed or older than the deployed release')
         return
-    port = re.findall(r'^WEB_PORT=(\d+)$', text, re.M)
-    require(len(port) == 1 and 1 <= int(port[0]) <= 65535, 'Invalid WEB_PORT')
-    dc_base = ['docker', 'compose', '-p', project, '--env-file', str(env)]
-    for name in settings['compose']:
-        dc_base += ['-f', str(root / name)]
+    port = web_port(text)
+    dc_base = compose_base(root, settings, env)
     run(dc_base + ['config', '--quiet'])
-    for service in ('db', 'backend', 'caddy'):
-        ids = run(dc_base + ['ps', '-q', service]).split()
-        require(len(ids) == 1, 'Expected running project service: ' + service)
-        info = json.loads(run(['docker', 'inspect', '--format', '{{json .Config.Labels}}', ids[0]]))
-        require(info.get('com.docker.compose.project') == project and info.get('com.docker.compose.service') == service, 'Wrong project/service')
-        health = run(['docker', 'inspect', '--format', '{{.State.OOMKilled}} {{.State.Health.Status}}', ids[0]]).strip()
-        require(health == 'false healthy', 'Unhealthy/OOM service; diagnose before deploying: ' + service)
+    check_services(dc_base, project)
     require(shutil.disk_usage(root).free > 1024**3, 'Less than 1 GiB free disk space')
     run(['docker', 'pull', image], timeout=600)
     label = run(['docker', 'image', 'inspect', '--format', '{{index .Config.Labels "org.opencontainers.image.revision"}}', image]).strip()
@@ -146,18 +209,7 @@ def deploy(root, component, image, revision, sequence, environment='production')
                 require(result.returncode == 0, 'Backup archive validation failed')
             print('Applying migrations', flush=True)
             run(dc + ['run', '--rm', '-T', '--interactive=false', '--no-deps', 'migrate'])
-        service = 'backend' if component == 'backend' else 'caddy'
-        print('Starting ' + service, flush=True)
-        run(dc + ['up', '-d', '--no-deps', '--wait', '--wait-timeout', '180', service])
-        # Retry briefly while the proxy reconnects to a replaced backend.
-        for attempt in range(12):
-            try:
-                http_checks(port[0])
-                break
-            except Exception:
-                if attempt == 11:
-                    raise
-                time.sleep(2)
+        start_and_check(dc, component, port)
         candidate.replace(env)
         record['status'] = 'success'
         write_json(archive / 'release.json', record)
@@ -171,19 +223,119 @@ def deploy(root, component, image, revision, sequence, environment='production')
         raise
 
 
-def main():
-    import fcntl  # Linux server; helpers remain testable on Windows.
+def apply_env_change(root, settings, env, new_text, component, record):
+    """Recreate one service with a changed .env, same images; keep the old .env until checks pass."""
+    port = web_port(new_text)
+    candidate = root / '.env.candidate'
+    candidate.write_text(new_text)
+    candidate.chmod(0o600)
+    dc = compose_base(root, settings, candidate)
+    run(dc + ['config', '--quiet'])
+    release_id = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + record['kind'] + '-' + component
+    archive = root / 'releases' / release_id
+    archive.mkdir(parents=True, exist_ok=False)
+    shutil.copyfile(env, archive / 'previous.env')
+    record = {'release': release_id, 'component': component, **record, 'status': 'in_progress'}
+    write_json(archive / 'release.json', record)
+    marker = root / 'DEPLOYMENT_BLOCKED.json'
+    write_json(marker, record)
+    try:
+        start_and_check(dc, component, port)
+        candidate.replace(env)
+        record['status'] = 'success'
+        write_json(archive / 'release.json', record)
+        marker.unlink()
+    except BaseException:
+        record['status'] = 'failed_or_interrupted'
+        write_json(marker, record)
+        write_json(archive / 'release.json', record)
+        raise
+    return record
+
+
+def set_flag(root, name, value, environment='production'):
+    """Kill switch / rollout: change one feature flag and recreate the backend with the same image."""
+    require(environment in ENVIRONMENTS, 'Unknown environment')
+    settings = ENVIRONMENTS[environment]
+    require(not (root / 'DEPLOYMENT_BLOCKED.json').exists(),
+            'Previous operation interrupted/failed; inspect DEPLOYMENT_BLOCKED.json before continuing')
+    env = root / settings['env']
+    text = env.read_text()
+    new_text, previous = set_flag_value(text, name, value)
+    if new_text == text:
+        print('Unchanged: ' + name + ' is already ' + value)
+        return
+    dc_base = compose_base(root, settings, env)
+    run(dc_base + ['config', '--quiet'])
+    check_services(dc_base, settings['project'])
+    record = apply_env_change(root, settings, env, new_text, 'backend',
+                              {'kind': 'flag', 'flag': name, 'value': value, 'previous_value': previous})
+    print('Feature flag ' + name + ': ' + str(previous) + ' -> ' + value + ' (' + record['release'] + ')')
+
+
+def rollback(root, environment='production'):
+    """Put back the image that ran before the last deployment (or before the failed one).
+
+    Only the image changes: database migrations stay applied, so it relies on releases
+    that only add schema. Feature flags and secrets in the .env are kept as they are now.
+    """
+    require(environment in ENVIRONMENTS, 'Unknown environment')
+    settings = ENVIRONMENTS[environment]
+    marker = root / 'DEPLOYMENT_BLOCKED.json'
+    manifest = root / 'release-current.json'
+    source = marker if marker.exists() else manifest
+    require(source.exists(), 'No release recorded; nothing to roll back')
+    last = json.loads(source.read_text())
+    require(last.get('kind', 'deploy') in ('deploy', 'rollback'),
+            'Last operation was not an image change; fix it with deploy.py flag or inspect it by hand')
+    component = last['component']
+    key = KEYS[component]
+    env = root / settings['env']
+    text = env.read_text()
+    current = images(text)
+    target = last['previous'][key]
+    require(re.fullmatch(r'ghcr.io/ub-es-f4-2026/' + component + r'@sha256:[a-f0-9]{64}', target),
+            'Recorded previous image is not a digest')
+    if component == 'backend':
+        print('Note: migrations are not reverted; the previous backend runs on the current schema.', flush=True)
+    record = apply_env_change(root, settings, env, replace_image(text, component, target), component,
+                              {'kind': 'rollback', 'rolled_back': last['release'], 'previous': current,
+                               'images': {**current, key: target}})
+    state = json.loads(manifest.read_text()) if manifest.exists() else {'sequences': {}}
+    # Sequences stay: a newer CI run may still deploy over the rollback; an older one may not.
+    write_json(manifest, {**record, 'sequences': state.get('sequences', {})})
+    print('Rolled back ' + component + ' to ' + target + ' (' + record['release'] + ')')
+
+
+def parse_args(argv):
+    environment = {'choices': ENVIRONMENTS, 'default': 'production'}
+    if argv[:1] == ['flag']:
+        parser = argparse.ArgumentParser(prog='deploy.py flag')
+        parser.add_argument('name')
+        parser.add_argument('value')
+        parser.add_argument('--environment', **environment)
+        return 'flag', parser.parse_args(argv[1:])
+    if argv[:1] == ['rollback']:
+        parser = argparse.ArgumentParser(prog='deploy.py rollback')
+        parser.add_argument('--environment', **environment)
+        return 'rollback', parser.parse_args(argv[1:])
     parser = argparse.ArgumentParser()
     parser.add_argument('component', choices=KEYS)
     parser.add_argument('image')
     parser.add_argument('revision')
     parser.add_argument('sequence', type=int)
-    parser.add_argument('--environment', choices=ENVIRONMENTS, default='production')
-    args = parser.parse_args()
+    parser.add_argument('--environment', **environment)
+    return 'deploy', parser.parse_args(argv)
+
+
+def main():
+    import fcntl  # Linux server; helpers remain testable on Windows.
+    command, args = parse_args(sys.argv[1:])
     root = ENVIRONMENTS[args.environment]['root']
     os.umask(0o077)
     # Compose must not receive stale image overrides from the caller's shell.
-    for key in ('BACKEND_IMAGE', 'WEB_IMAGE', 'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PASSWORD', 'WEB_PORT'):
+    for key in ('BACKEND_IMAGE', 'WEB_IMAGE', 'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PASSWORD', 'WEB_PORT',
+                'FEATURE_FLAGS', 'FEATURE_DEVELOPERS'):
         os.environ.pop(key, None)
     with (root / '.deploy.lock').open('a') as lock:
         deadline = time.monotonic() + 900
@@ -194,12 +346,18 @@ def main():
             except BlockingIOError:
                 require(time.monotonic() < deadline, 'Timed out waiting for another deployment')
                 time.sleep(2)
-        deploy(root, args.component, args.image, args.revision, args.sequence, args.environment)
+        if command == 'flag':
+            set_flag(root, args.name, args.value, args.environment)
+        elif command == 'rollback':
+            rollback(root, args.environment)
+        else:
+            deploy(root, args.component, args.image, args.revision, args.sequence, args.environment)
 
 
 if __name__ == '__main__':
     try:
         main()
     except Exception:
-        print('Deployment stopped. Inspect project state and release records on server; no automatic rollback.', file=sys.stderr)
+        print('Operation stopped. Inspect project state and release records on server; '
+              'to restore the previous image run: deploy.py rollback --environment <env>', file=sys.stderr)
         sys.exit(1)

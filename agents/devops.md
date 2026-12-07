@@ -19,13 +19,27 @@ Manténs la CI, les imatges, el Compose de producció i el desplegament al servi
    `promote` (`main`) no construeix res: comprova que `main` és idèntic a la branca fusionada (`HEAD^2`) i agafa el digest publicat per a aquell commit. Si la imatge no existeix o el codi no coincideix, no es desplega res. Si la PR es fusiona abans que acabi la CI de la branca, cal tornar a executar el workflow de `main` quan acabi.
 3. `deploy` (`main`, només si la variable `DEPLOY_ENABLED` és `true`), amb el digest de `promote`: `scripts/deploy-ci.sh` valida les entrades i executa per SSH `python3 /app/fintech/deploy.py <component> <digest> <sha> <run>`.
    `deploy-staging` (`release/*`, només si `STAGING_DEPLOY_ENABLED` és `true`): el mateix script amb `DEPLOY_ENVIRONMENT=staging` executa `python3 /app/fintech-staging/deploy.py --environment staging …`.
-4. `scripts/deploy.py`, instal·lat a la carpeta de cada entorn, pren el lock `.deploy.lock`, es nega si existeix `DEPLOYMENT_BLOCKED.json`, comprova que els serveis són del projecte i estan sans, fa `pg_dump` (component backend), executa `migrate`, aixeca el servei, comprova `/`, `/api/health` i `/api/opportunities`, i deixa el registre a `releases/<id>/release.json` i `release-current.json`. No hi ha rollback automàtic: un desplegament fallit deixa el marcador i s'inspecciona a mà.
+4. `scripts/deploy.py`, instal·lat a la carpeta de cada entorn, pren el lock `.deploy.lock`, es nega si existeix `DEPLOYMENT_BLOCKED.json`, comprova que els serveis són del projecte i estan sans, fa `pg_dump` (component backend), executa `migrate`, aixeca el servei, comprova `/`, `/api/health` i `/api/opportunities`, i deixa el registre a `releases/<id>/release.json` i `release-current.json`. No hi ha rollback automàtic: un desplegament fallit deixa el marcador; s'inspecciona i, si cal, es torna a la imatge anterior amb `deploy.py rollback` (vegeu [Feature flags i rollback](#feature-flags-i-rollback)).
 5. `deploy-check.yml` (manual) fa un preflight SSH de només lectura.
 6. `scripts/first-deploy.sh` és només per a la primera instal·lació, en un servidor sense `.env.production`.
 
 El frontend segueix el mateix esquema des del seu repositori: vegeu `frontend/agents/devops.md`.
 
 La CI no copia fitxers al servidor. Quan canvien `scripts/deploy.py`, `compose.production.yaml` o `compose.staging.yaml`, cal instal·lar-los a mà a la carpeta de cada entorn (primer a staging). Abans d'activar `STAGING_DEPLOY_ENABLED`, l'usuari de `DEPLOY_USER` ha de poder llegir i escriure a `/app/fintech-staging`.
+
+## Feature flags i rollback
+
+Un desplegament posa codi al servidor; un flag decideix qui el veu. Els flags es declaren a `app/core/feature_flags.py` i el seu estat de cada entorn viu a `FEATURE_FLAGS` i `FEATURE_DEVELOPERS` del `.env` del servidor. Un desplegament no canvia cap valor: un flag nou arriba amb el seu `default` (apagat).
+
+Davant d'un problema, en aquest ordre:
+
+1. **Kill switch.** Si el problema és d'una funcionalitat amb flag, apaga-la: `python3 deploy.py flag <nom> off --environment <entorn>`. Recrea només el backend amb la mateixa imatge, sota el lock i amb les comprovacions HTTP, i deixa registre a `releases/<id>-flag-backend/`.
+2. **Rollback d'imatge.** Si el problema no té flag, `python3 deploy.py rollback --environment <entorn>` torna a la imatge anterior del darrer desplegament (o del desplegament fallit que ha deixat el marcador). Conserva flags i secrets del `.env` i no reverteix migracions: funciona perquè cada release només afegeix esquema (vegeu `agents/backend.md`).
+3. **`git revert`** del canvi i desplegament normal per `release/*` o `hotfix/*`.
+
+El workflow manual «Operate - Feature flag or rollback» (`.github/workflows/operate.yml`, des de `main`) fa els passos 1 i 2 sense accés SSH personal; el seu historial és el registre de qui ha fet què. Rollout progressiu d'un flag: `developers` → `10` → `50` → `on`; els percentatges són estables per usuari.
+
+Els canvis a `scripts/deploy.py` i al Compose s'instal·len a mà a cada entorn, primer a staging.
 
 ## Subrols
 

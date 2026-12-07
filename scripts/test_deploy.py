@@ -191,5 +191,106 @@ class DeploymentTests(unittest.TestCase):
         self.assertFalse(any('stop' in c for c in self.calls))
 
 
+class FlagValueTests(unittest.TestCase):
+    def test_adds_updates_and_removes_entries_keeping_the_rest(self):
+        text = 'WEB_PORT=8080\n'
+        text, previous = deploy.set_flag_value(text, 'demo_banner', 'developers')
+        self.assertEqual((text, previous), ('WEB_PORT=8080\nFEATURE_FLAGS=demo_banner=developers\n', None))
+        text, _ = deploy.set_flag_value(text, 'other', '10')
+        text, previous = deploy.set_flag_value(text, 'demo_banner', 'on')
+        self.assertEqual(previous, 'developers')
+        self.assertIn('FEATURE_FLAGS=demo_banner=on,other=10\n', text)
+        text, previous = deploy.set_flag_value(text, 'other', 'default')
+        self.assertEqual(previous, '10')
+        self.assertIn('FEATURE_FLAGS=demo_banner=on\n', text)
+        self.assertEqual(text.count('FEATURE_FLAGS='), 1)
+
+    def test_rejects_untrusted_names_values_and_duplicates(self):
+        for name, value in [('Demo', 'on'), ('demo;rm', 'on'), ('demo', '101'), ('demo', 'yes'), ('demo', 'on\nX=1')]:
+            with self.subTest(name=name, value=value), self.assertRaises(RuntimeError):
+                deploy.set_flag_value('', name, value)
+        with self.assertRaises(RuntimeError):
+            deploy.set_flag_value('FEATURE_FLAGS=a=on\nFEATURE_FLAGS=b=on\n', 'a', 'off')
+        with self.assertRaises(RuntimeError):
+            deploy.set_flag_value('FEATURE_FLAGS=a\n', 'a', 'off')
+
+
+class FlagAndRollbackTests(DeploymentTests):
+    def env(self):
+        return (self.root / '.env.production').read_text()
+
+    def test_flag_recreates_only_backend_with_same_images(self):
+        deploy.set_flag(self.root, 'demo_banner', 'off')
+        self.assertIn('FEATURE_FLAGS=demo_banner=off\n', self.env())
+        self.assertIn('POSTGRES_PASSWORD=test-only-secret', self.env())
+        self.assertIn('BACKEND_IMAGE=' + image('backend', 'a'), self.env())
+        self.assertFalse(any(word in c for c in self.calls for word in ('stop', 'migrate', 'pull')))
+        self.assertEqual(next(c for c in self.calls if 'up' in c)[-1], 'backend')
+        self.assertFalse((self.root / 'DEPLOYMENT_BLOCKED.json').exists())
+        self.assertFalse((self.root / 'release-current.json').exists())
+        record = json.loads(next((self.root / 'releases').glob('*-flag-backend/release.json')).read_text())
+        self.assertEqual((record['flag'], record['value'], record['previous_value'], record['status']),
+                         ('demo_banner', 'off', None, 'success'))
+        self.assertNotIn('test-only-secret', json.dumps(record))
+
+    def test_unchanged_flag_does_nothing(self):
+        (self.root / '.env.production').write_text(self.original + 'FEATURE_FLAGS=demo_banner=on\n')
+        deploy.set_flag(self.root, 'demo_banner', 'on')
+        self.assertEqual(self.calls, [])
+
+    def test_failed_flag_change_keeps_env_and_blocks(self):
+        with patch.object(deploy, 'http_checks', side_effect=RuntimeError('HTTP failure')), patch.object(deploy.time, 'sleep'):
+            with self.assertRaises(RuntimeError):
+                deploy.set_flag(self.root, 'demo_banner', 'on')
+        self.assertEqual(self.env(), self.original)
+        self.assertTrue((self.root / 'DEPLOYMENT_BLOCKED.json').exists())
+        with self.assertRaises(RuntimeError):
+            deploy.set_flag(self.root, 'demo_banner', 'off')
+
+    def test_rollback_restores_previous_image_and_keeps_flags(self):
+        self.execute()
+        deploy.set_flag(self.root, 'demo_banner', 'on')
+        self.calls.clear()
+        deploy.rollback(self.root)
+        self.assertIn('BACKEND_IMAGE=' + image('backend', 'a') + '\n', self.env())
+        self.assertIn('FEATURE_FLAGS=demo_banner=on\n', self.env())
+        self.assertFalse(any(word in c for c in self.calls for word in ('stop', 'migrate', 'pull')))
+        self.assertFalse(any(any('pg_dump' in a for a in c) for c in self.calls))
+        self.assertEqual(next(c for c in self.calls if 'up' in c)[-1], 'backend')
+        current = json.loads((self.root / 'release-current.json').read_text())
+        self.assertEqual(current['kind'], 'rollback')
+        self.assertEqual(current['images']['BACKEND_IMAGE'], image('backend', 'a'))
+        self.assertEqual(current['sequences'], {'backend': 10})
+        # Una execució de CI més nova encara pot desplegar per sobre del rollback.
+        self.execute(sequence=11)
+        self.assertIn('BACKEND_IMAGE=' + image('backend') + '\n', self.env())
+
+    def test_rollback_recovers_from_a_failed_deployment(self):
+        with patch.object(deploy, 'http_checks', side_effect=[RuntimeError('HTTP failure')] * 12), patch.object(deploy.time, 'sleep'):
+            with self.assertRaises(RuntimeError):
+                self.execute('frontend')
+        self.assertTrue((self.root / 'DEPLOYMENT_BLOCKED.json').exists())
+        deploy.rollback(self.root)
+        self.assertEqual(self.env(), self.original)
+        self.assertFalse((self.root / 'DEPLOYMENT_BLOCKED.json').exists())
+        self.assertEqual([c for c in self.calls if 'up' in c][-1][-1], 'caddy')
+
+    def test_rollback_without_release_or_after_failed_flag_is_refused(self):
+        with self.assertRaises(RuntimeError):
+            deploy.rollback(self.root)
+        with patch.object(deploy, 'http_checks', side_effect=RuntimeError('HTTP failure')), patch.object(deploy.time, 'sleep'):
+            with self.assertRaises(RuntimeError):
+                deploy.set_flag(self.root, 'demo_banner', 'on')
+        with self.assertRaises(RuntimeError):
+            deploy.rollback(self.root)
+
+    def test_cli_keeps_the_ci_form_and_adds_subcommands(self):
+        self.assertEqual(deploy.parse_args(['backend', image('backend'), SHA, '3'])[0], 'deploy')
+        command, args = deploy.parse_args(['flag', 'demo_banner', 'off', '--environment', 'staging'])
+        self.assertEqual((command, args.name, args.value, args.environment), ('flag', 'demo_banner', 'off', 'staging'))
+        command, args = deploy.parse_args(['rollback'])
+        self.assertEqual((command, args.environment), ('rollback', 'production'))
+
+
 if __name__ == '__main__':
     unittest.main()

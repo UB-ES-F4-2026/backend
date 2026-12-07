@@ -1,0 +1,58 @@
+name: Operate - Feature flag or rollback
+
+# Botó manual: canvia un feature flag (kill switch, canary) o torna a la imatge anterior
+# d'un entorn, sense construir ni publicar res. L'historial d'execucions és el registre
+# de qui ha canviat què i quan.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Entorn
+        type: choice
+        options: [staging, production]
+        default: staging
+      operation:
+        description: Operació
+        type: choice
+        options: [flag, rollback]
+        default: flag
+      flag:
+        description: "Nom del flag (només per a «flag»)"
+        type: string
+        required: false
+      value:
+        description: "on, off, developers, default o un percentatge 0-100 (només per a «flag»)"
+        type: string
+        required: false
+
+permissions: {}
+
+# Una sola operació alhora per entorn; el lock de deploy.py també cobreix els desplegaments.
+concurrency:
+  group: fintech-operate-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  operate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Run operation on the server
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+          OPERATION: ${{ inputs.operation }}
+          FLAG_NAME: ${{ inputs.flag }}
+          FLAG_VALUE: ${{ inputs.value }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: bash scripts/operate-ci.sh
