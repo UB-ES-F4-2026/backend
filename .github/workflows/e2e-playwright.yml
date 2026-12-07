@@ -1,11 +1,13 @@
 name: E2E Playwright Tests
 
 on:
+  # Les PR cap a main l'executen des de ci.yml (workflow_call) perquè formi part dels
+  # «required checks»: un E2E en vermell impedeix fusionar a main.
+  workflow_call:
   pull_request:
     branches:
       - dev
       - 'release/**'
-      - main
   push:
     branches:
       - dev
