@@ -11,6 +11,17 @@ from app.models.commitment import Commitment
 from app.models.notification import Notification
 from app.models.opportunity import Opportunity, OpportunityStatus
 
+# Caràcters del missatge que es mostren a la llista de notificacions.
+PREVIEW_LENGTH = 140
+
+
+def message_preview(message: str) -> str:
+    """Vista prèvia d'una sola línia; acaba en «…» si el missatge no hi cap sencer."""
+    text = " ".join(message.split())
+    if len(text) <= PREVIEW_LENGTH:
+        return text
+    return text[:PREVIEW_LENGTH].rstrip() + "…"
+
 
 def accepts_announcements(opportunity: Opportunity) -> bool:
     """Una oportunitat admet novetats mentre és publicada.
