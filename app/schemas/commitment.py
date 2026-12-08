@@ -79,13 +79,15 @@ class UserCommitmentRead(BaseModel):
     created_at: datetime
     # Percentatge de l'empresa; només en oportunitats empresarials.
     estimated_equity: Decimal | None
-    # Si ara mateix es pot retirar: oportunitat en finançament i no és l'aportació inicial.
+    # Si es pot retirar: no completada, oportunitat en finançament i no inicial.
     can_retire: bool
+    # No nul quan ja s'ha consumit la reserva i la inversió està completada.
+    completed_at: datetime | None = None
     opportunity: CommitmentOpportunityRead
 
 
 class UserCommitmentsSummaryRead(BaseModel):
-    # Suma de tots els compromisos de la llista: coincideix amb el saldo compromès.
+    # Suma només de les reserves no completades: coincideix amb el saldo compromès.
     total_committed_cents: int
     commitments_count: int
     # Compromisos, no oportunitats: dos en la mateixa oportunitat compten dos.

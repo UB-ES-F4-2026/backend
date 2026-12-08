@@ -82,6 +82,10 @@ class EnsureRetirableTest(unittest.TestCase):
             ensure_retirable(initial, opportunity(), NOW)
         self.assertFalse(is_retirable(initial, opportunity(), NOW))
 
+    def test_a_completed_investment_cannot_be_retired_even_if_the_opportunity_changes(self):
+        completed = commitment(completed_at=NOW)
+        self.assertFalse(is_retirable(completed, opportunity(), NOW))
+
     def test_a_retired_commitment_cannot_be_retired_again(self):
         retired = commitment(retired_at=NOW - timedelta(minutes=1))
         with self.assertRaises(CommitmentAlreadyRetired):

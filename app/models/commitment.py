@@ -15,11 +15,14 @@ class Commitment(Base):
     no s'esborren en cascada amb l'usuari ni amb l'oportunitat. Tampoc quan es
     retiren: la retirada es registra a `retired_at` i el compromís deixa de
     comptar al saldo, al capital de l'oportunitat i a «Mis inversiones».
+    En completar l'adquisició, completed_at registra la inversió completada:
+    deixa de reservar saldo però es conserva a l'historial de l'usuari.
     """
 
     __tablename__ = "commitments"
     __table_args__ = (
         CheckConstraint("amount_cents > 0", name="amount_cents_positive"),
+        CheckConstraint("retired_at IS NULL OR completed_at IS NULL", name="retired_or_completed"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -37,7 +40,12 @@ class Commitment(Base):
     is_initial: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false"
     )
-    # Moment en què l'usuari l'ha retirat; nul mentre el compromís és vigent.
+    # Moment de retirada; una compleció es registra separadament a completed_at.
     retired_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    # Inversió completada: es conserva l'historial però ja no reserva saldo.
+    completed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

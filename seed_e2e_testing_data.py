@@ -1283,6 +1283,48 @@ def commit_e2e_funds(client: httpx.Client, backend_url: str, block: dict) -> Non
     print("✅ Estados finales E2E aplicados (vencida, cerrada y rechazada)")
 
 
+def complete_e2e_acquisitions(client: httpx.Client, backend_url: str, block: dict) -> None:
+    """Exemples independents: confirma una operació externa per a cada tipus."""
+    accounts = [
+        {"email": "adquisicions.promotora.e2e@fintech.com", "first_name": "Ada",
+         "last_name": "Adquisicions", "deposit_cents": 200_000,
+         "promoting_entity": {"legal_name": "Adquisicions E2E SL"}},
+        {"email": "adquisicions.inversora.e2e@fintech.com", "first_name": "Iu",
+         "last_name": "Adquisicions", "deposit_cents": 200_000},
+    ]
+    for account in accounts:
+        uid = register_e2e_account(client, backend_url, account)
+        block["sessions"][account["email"]] = login_headers(client, backend_url, account["email"], E2E_PASSWORD)
+        credit_wallet(client, backend_url, user_id=uid, amount_cents=account["deposit_cents"],
+                      reference=account["email"].split("@")[0].replace(".", "_"))
+    owner, investor = (account["email"] for account in accounts)
+    completed_ids = []
+    for kind in ("real_estate", "equity"):
+        # Es reutilitzen metadades vàlides; són oportunitats noves de comptes propis.
+        template = next(item for item in e2e_opportunities if item["type"] == kind)
+        item = {key: value for key, value in template.items() if key != "final_state"}
+        item.update(owner=owner, title=f"Adquisició completada E2E {kind}",
+                    target_amount_cents=100_000, minimum_contribution_cents=5_000,
+                    initial_contribution_cents=20_000, published_days_ago=1)
+        oid = create_e2e_opportunity(client, backend_url, block["sessions"][owner], item)
+        run_e2e_sql([(E2E_PUBLISH_SQL, dict(owner=owner, title=item["title"], type=kind,
+                                         published_at=datetime.now(UTC)))])
+        response = client.post(f"{backend_url}/api/opportunities/{oid}/commitments",
+            json={"amount_cents":80_000}, headers=block["sessions"][investor])
+        fail_unless(response, 201, "Finançar adquisició E2E")
+        path = f"{backend_url}/api/moderation/acquisitions/{oid}/complete"
+        response = client.post(path, json={"external_operation_confirmed":True},
+                               headers=block["sessions"][MODERATOR_EMAIL])
+        fail_unless(response, 200, "Confirmar operació externa E2E")
+        if response.json()["completed_commitments_count"] != 2:
+            raise RuntimeError("❌ No s'han completat les dues inversions E2E")
+        duplicate = client.post(path, json={"external_operation_confirmed":True},
+                                headers=block["sessions"][MODERATOR_EMAIL])
+        fail_unless(duplicate, 409, "Evitar compleció E2E duplicada")
+        completed_ids.append(oid)
+    block["completed_examples"] = dict(ids=completed_ids, owner=owner, investor=investor)
+
+
 def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None:
     """Comprueba por la API que el bloque E2E ha quedado como esperan los tests.
 
@@ -1379,6 +1421,22 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
     for name, kind in (("Ático Último Tramo", "real_estate"), ("Biotech Ronda Final", "equity")):
         twins = get("/api/opportunities", name=name, type=kind)
         expect(f"Gemelas «{name}» disponibles", len(twins), 3)
+
+    completed = block["completed_examples"]
+    completed_ids = set(completed["ids"])
+    expect("Completades excloses de pendents", completed_ids.intersection(
+        item["id"] for item in acquisitions), set())
+    expect("Completades excloses del panell", completed_ids.intersection(
+        item["opportunity_id"] for item in panel["activities"]), set())
+    for email, expected_available in ((completed["owner"], 160_000), (completed["investor"], 40_000)):
+        wallet = get("/api/me/wallet", email)
+        expect("Saldo després de completar", (wallet["available_cents"], wallet["committed_cents"]),
+               (expected_available, 0))
+        history = get("/api/me/commitments", email)
+        expect("Reserves consumides", history["summary"]["total_committed_cents"], 0)
+        expect("Inversions completades conservades", len(history["commitments"]), 2)
+        expect("Marcadors de compleció persistents", all(
+            row["completed_at"] and not row["can_retire"] for row in history["commitments"]), True)
 
     if problems:
         raise RuntimeError(
@@ -1486,6 +1544,7 @@ def seed_database(backend_url: str) -> None:
 
         # Con todo publicado, el capital se compromete por la API.
         commit_e2e_funds(client, backend_url, e2e_block)
+        complete_e2e_acquisitions(client, backend_url, e2e_block)
         verify_e2e_data(client, backend_url, e2e_block)
 
 
