@@ -1274,8 +1274,20 @@ def create_e2e_block(client: httpx.Client, backend_url: str) -> dict:
             if opportunity["published_days_ago"] is not None
         ]
     )
+    # La mateixa oportunitat es pot guardar en comptes diferents; cada llista és privada.
+    saved_examples = []
+    published = [item for item in e2e_opportunities if item["published_days_ago"] is not None]
+    for email, selected in ((INVESTOR_EMAIL, published),
+                            (PORTFOLIO_PROMOTER_EMAIL, published[:1])):
+        for item in selected:
+            oid = opportunity_ids[item["title"]]
+            response = client.put(
+                f"{backend_url}/api/opportunities/{oid}/saved", headers=sessions[email],
+            )
+            fail_unless(response, 204, "Guardar oportunitat E2E")
+            saved_examples.append((email, oid))
     print("✅ Oportunidades E2E publicadas")
-    return {"sessions": sessions, "opportunity_ids": opportunity_ids}
+    return {"sessions": sessions, "opportunity_ids": opportunity_ids, "saved_examples": saved_examples}
 
 
 def commit_e2e_funds(client: httpx.Client, backend_url: str, block: dict) -> None:
@@ -1449,6 +1461,29 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
     for name, kind in (("Ático Último Tramo", "real_estate"), ("Biotech Ronda Final", "equity")):
         twins = get("/api/opportunities", name=name, type=kind)
         expect(f"Gemelas «{name}» disponibles", len(twins), 3)
+
+    for email, oid in block["saved_examples"]:
+        expect("Marcador privat persistent", get(f"/api/opportunities/{oid}", email)["saved"], True)
+        expect("Marcador anònim buit", get(f"/api/opportunities/{oid}")["saved"], False)
+
+    for email in (INVESTOR_EMAIL, PORTFOLIO_PROMOTER_EMAIL):
+        saved = get("/api/opportunities", email, saved_only="true")
+        expected_ids = {oid for owner, oid in block["saved_examples"] if owner == email}
+        expect("Llista privada persistent", {item["id"] for item in saved}, expected_ids)
+        expect("Totes les targetes estan guardades", all(item["saved"] for item in saved), True)
+        for kind in ("real_estate", "equity"):
+            filtered = get("/api/opportunities", email, saved_only="true", type=kind)
+            expect("Filtre de tipus de guardades", {item["id"] for item in filtered},
+                   {item["id"] for item in saved if item["type"] == kind})
+    saved = get("/api/opportunities", INVESTOR_EMAIL, saved_only="true")
+    expect("Estats conservats a guardades", {item["funding_status"] for item in saved},
+           {"in_funding", "funded", "expired", "closed"})
+    matches = get("/api/opportunities", INVESTOR_EMAIL, saved_only="true", name="GIRONA")
+    expect("Cerca de guardades", {item["title"] for item in matches},
+           {"Piso en Girona", "Cervecera artesana en Girona"})
+    expect("Guardades sense sessió", client.get(
+        f"{backend_url}/api/opportunities", params={"saved_only": "true"},
+    ).status_code, 401)
 
     if problems:
         raise RuntimeError(
