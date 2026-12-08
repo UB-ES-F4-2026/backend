@@ -154,13 +154,17 @@ def get_opportunity_image(
         OpportunityStatus.CLOSED,
     }
     is_owner = current_user is not None and current_user.id == opportunity.user_id
-    if not is_public and not is_owner:
+    is_moderator = current_user is not None and current_user.is_moderator
+    if not is_public and not is_owner and not is_moderator:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found")
 
     image_path = media.MEDIA_ROOT / image.storage_key
     if not image_path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found")
-    return FileResponse(image_path, media_type=image.content_type)
+    return FileResponse(
+        image_path, media_type=image.content_type,
+        headers={"Cache-Control": "no-store"} if not is_public else None,
+    )
 
 
 def available_opportunity_filter():
@@ -231,6 +235,21 @@ def get_opportunity(
     saved = current_user is not None and db.get(
         SavedOpportunity, (current_user.id, opportunity_id)
     ) is not None
+    return read_opportunity_detail(opportunity_id, db, saved=saved)
+
+
+def read_opportunity_detail(
+    opportunity_id: int, db: DbSession, *, include_non_public: bool = False,
+    saved: bool = False,
+) -> RealEstateOpportunityDetailRead | BusinessOpportunityDetailRead:
+    """Mateixa fitxa per al catàleg i la consulta restringida de moderació.
+
+    Només la ruta protegida amb CurrentModerator habilita include_non_public;
+    aquest argument no forma part de cap paràmetre HTTP.
+    """
+    visibility = [] if include_non_public else [
+        Opportunity.status.in_([OpportunityStatus.PUBLISHED, OpportunityStatus.CLOSED])
+    ]
     row = db.execute(
         select(Opportunity, published_projects_count)
         .join(Opportunity.real_estate)
@@ -241,7 +260,7 @@ def get_opportunity(
         .where(
             Opportunity.id == opportunity_id,
             Opportunity.type == OpportunityType.REAL_ESTATE,
-            Opportunity.status.in_([OpportunityStatus.PUBLISHED, OpportunityStatus.CLOSED]),
+            *visibility,
         )
     ).one_or_none()
     if row is not None:
@@ -272,9 +291,7 @@ def get_opportunity(
         select(Opportunity.id).where(
             Opportunity.id == opportunity_id,
             Opportunity.type == OpportunityType.EQUITY,
-            Opportunity.status.in_(
-                [OpportunityStatus.PUBLISHED, OpportunityStatus.CLOSED]
-            ),
+            *visibility,
         )
     )
     if equity_opportunity_id is None:
@@ -294,9 +311,7 @@ def get_opportunity(
         .where(
             Opportunity.id == opportunity_id,
             Opportunity.type == OpportunityType.EQUITY,
-            Opportunity.status.in_(
-                [OpportunityStatus.PUBLISHED, OpportunityStatus.CLOSED]
-            ),
+            *visibility,
         )
     ).one_or_none()
     if row is None:

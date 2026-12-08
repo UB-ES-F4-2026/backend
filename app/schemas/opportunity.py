@@ -211,7 +211,7 @@ class RealEstateOpportunityDetailRead(BaseModel):
     committed_cents: int
     minimum_contribution_cents: int | None
     deadline: datetime
-    date_published: datetime
+    date_published: datetime | None
     promoter: PromotingEntityRead
     real_estate: RealEstateOpportunityRead
     # Referencia temporal para que el frontend no dependa del reloj local.
@@ -247,7 +247,7 @@ class BusinessOpportunityDetailRead(BaseModel):
     target_amount_cents: int
     committed_cents: int
     minimum_contribution_cents: int | None
-    date_published: datetime
+    date_published: datetime | None
     deadline: datetime
     promoter: PromotingEntityRead
     business: BusinessOpportunityRead

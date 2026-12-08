@@ -18,7 +18,9 @@ Implementes canvis a l'API: rutes, esquemes, models, migracions i tests. Treball
 |---|---|
 | Aplicació, routers inclosos, `/api/health` | `app/main.py` |
 | Rutes: un mòdul per recurs, `APIRouter` amb prefix `/api/<recurs>` | `app/api/routes/` |
-| Dependències `DbSession` i `CurrentUser` (sessió per cookie) | `app/api/deps.py` |
+| Dependències `DbSession`, `CurrentUser` (sessió per cookie) i `CurrentModerator` (403 si no és moderador) | `app/api/deps.py` |
+| Definició de les tasques de moderació pendents, compartida per les rutes de `/api/moderation` | `app/core/moderation.py` |
+| Ordre per concedir, retirar i llistar moderadors | `app/moderators.py` |
 | Esquemes Pydantic (`*Create`, `*Read`, requests) | `app/schemas/` |
 | Models SQLAlchemy, un fitxer per taula, registrats automàticament | `app/models/` |
 | Hash de contrasenyes i tokens de sessió | `app/core/security.py` |
@@ -92,7 +94,7 @@ Regles:
 - Dates relatives al moment d'execució (`datetime.now(UTC) + timedelta(...)`): una data fixa caduca i l'oportunitat surt del catàleg. Fins i tot si no s'ha fet cap modificació als models d'oportunitat, caldrà mentenir dates actualitzades.
 - Una dada que no es pot crear atura l'script amb error (`raise_for_status()` o excepció), perquè el CI falli al seed i no més tard a Playwright.
 - El saldo s'ingressa per la ruta de producció `POST /api/webhooks/stripe`, amb un `payment_intent.succeeded` signat amb el `STRIPE_WEBHOOK_SECRET` de l'entorn. L'entorn E2E (`compose.e2e.yaml` i els dos workflows `e2e-playwright.yml`) el defineix amb un valor d'un sol ús, `whsec_e2e_only_not_a_real_secret`, que també fan servir els tests (`../frontend/e2e/support/wallet.ts`). Aquest valor no va mai a staging ni a producció. Si el backend no té el secret configurat, el seed s'atura amb un missatge que ho explica.
-- Els comptes del bloc determinista (`capital.e2e`, `inversora.e2e`, `promotora.e2e`, `promotora.flujos.e2e`) són de només lectura per als tests: un flux que modifica dades registra el seu propi usuari i s'ingressa el saldo que necessita. Cada oportunitat de `promotora.flujos.e2e` pertany a un sol flux, i les «casi finançades» tenen tres bessones, una per intent. Única excepció a la només lectura: el flux de novetats publica amb `promotora.flujos.e2e`, i només a «Rehabilitación Carrer Major», perquè una novetat no canvia imports ni recomptes. Cap flux obre notificacions amb `inversora.e2e` ni `capital.e2e`: obrir-les les marca com a llegides. El capital d'aquest bloc surt de compromisos reals fets per l'API, i el seed acaba amb una autocomprovació (`verify_e2e_data`) que falla si les dades no són les que esperen els tests.
+- Els comptes del bloc determinista (`capital.e2e`, `inversora.e2e`, `promotora.e2e`, `promotora.flujos.e2e`, `moderadora.e2e`) són de només lectura per als tests: un flux que modifica dades registra el seu propi usuari i s'ingressa el saldo que necessita. Cada oportunitat de `promotora.flujos.e2e` pertany a un sol flux, i les «casi finançades» tenen tres bessones, una per intent. Única excepció a la només lectura: el flux de novetats publica amb `promotora.flujos.e2e`, i només a «Rehabilitación Carrer Major», perquè una novetat no canvia imports ni recomptes. Cap flux obre notificacions amb `inversora.e2e` ni `capital.e2e`: obrir-les les marca com a llegides. El capital d'aquest bloc surt de compromisos reals fets per l'API, i el seed acaba amb una autocomprovació (`verify_e2e_data`) que falla si les dades no són les que esperen els tests.
 
 Requeriments tècnics:
 
