@@ -2,13 +2,16 @@
 from collections import Counter
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Response, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import CurrentModerator, DbSession
 from app.api.queries.acquisitions import funded_acquisitions_statement
 from app.api.routes.opportunities import read_opportunity_detail
-from app.schemas.acquisition import AcquisitionRead
+from app.schemas.acquisition import AcquisitionRead, AcquisitionComplete, CompletedAcquisitionRead
+from app.core.acquisitions import complete_acquisition, AcquisitionError
+from app.core.commitments import OpportunityNotFound
 from app.schemas.opportunity import RealEstateOpportunityDetailRead, BusinessOpportunityDetailRead
 from app.core.moderation import ModerationActivity, activity_of, pending_activity
 from app.models.opportunity import Opportunity
@@ -76,3 +79,35 @@ def get_moderation_opportunity(
     """Consulta la mateixa fitxa encara que l'oportunitat no sigui pública."""
     response.headers["Cache-Control"] = "no-store"
     return read_opportunity_detail(opportunity_id, db, include_non_public=True)
+
+
+@router.post("/acquisitions/{opportunity_id}/complete", response_model=CompletedAcquisitionRead)
+def confirm_external_acquisition(
+    opportunity_id: int, body: AcquisitionComplete, moderator: CurrentModerator,
+    db: DbSession, response: Response,
+) -> CompletedAcquisitionRead:
+    """Confirma l'operació externa i registra tots els canvis en un únic commit."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        opportunity, count = complete_acquisition(db, opportunity_id)
+        result = CompletedAcquisitionRead(
+            id=opportunity.id, title=opportunity.title, type=opportunity.type,
+            target_amount_cents=opportunity.target_amount_cents,
+            committed_cents=opportunity.committed_cents,
+            acquisition_completed_at=opportunity.acquisition_completed_at,
+            completed_commitments_count=count,
+        )
+        db.commit()
+    except OpportunityNotFound:
+        db.rollback()
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Opportunity not found") from None
+    except AcquisitionError as error:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from None
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "Acquisition completion conflict") from None
+    except Exception:
+        db.rollback()
+        raise
+    return result

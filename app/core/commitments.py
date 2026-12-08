@@ -124,7 +124,7 @@ def ensure_retirable(commitment: Commitment, opportunity: Opportunity, now: date
     if commitment.is_initial:
         raise InitialContributionNotRetirable(commitment.id)
     status = funding_status(opportunity, now)
-    if status != FundingStatus.IN_FUNDING:
+    if commitment.completed_at is not None or status != FundingStatus.IN_FUNDING:
         raise CommitmentNotRetirable(commitment.id, status)
 
 
