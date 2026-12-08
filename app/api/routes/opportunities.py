@@ -24,6 +24,7 @@ from sqlalchemy.orm import contains_eager, joinedload
 from app.api.deps import CurrentUser, DbSession, OptionalCurrentUser
 from app.api.routes.commitments import is_public
 from app.api.routes.promoting_entity import published_projects_count, to_read
+from app.core.announcements import accepts_announcements
 from app.core.commitments import CommitmentError, InsufficientFunds
 from app.core.funding import FundingStatus, funding_status
 from app.core import media
@@ -59,11 +60,12 @@ me_router = APIRouter(prefix="/api/me/opportunities", tags=["opportunities"])
 
 PROMOTER_REQUIRED = "A promoting entity is required"
 
-# Usuaris diferents amb algun compromís a l'oportunitat, inclosa l'aportació
-# inicial de l'entitat promotora. Només el nombre: no s'exposa qui són.
+# Usuaris diferents amb algun compromís vigent a l'oportunitat, inclosa
+# l'aportació inicial de l'entitat promotora; els retirats no compten.
+# Només el nombre: no s'exposa qui són.
 investors_count = (
     select(func.count(func.distinct(Commitment.user_id)))
-    .where(Commitment.opportunity_id == Opportunity.id)
+    .where(Commitment.opportunity_id == Opportunity.id, Commitment.retired_at.is_(None))
     .correlate(Opportunity)
     .scalar_subquery()
 )
@@ -391,6 +393,7 @@ def get_my_opportunities(
             date_published=opportunity.date_published,
             created_at=opportunity.created_at,
             is_public=is_public(opportunity),
+            can_publish_announcements=accepts_announcements(opportunity),
         )
         for opportunity, count in rows
     ]

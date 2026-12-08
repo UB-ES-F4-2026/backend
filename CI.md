@@ -11,7 +11,7 @@ GitHub Actions pasa el análisis estático (Ruff), construye el backend y ejecut
 | PR hacia `dev` o `release/*` | E2E de Playwright (`e2e-playwright.yml`) | No: la PR sale en rojo, pero `dev` y `release/*` no tienen checks obligatorios |
 | PR hacia `main` | Ruff, tests, origen de la PR y E2E | Sí, «Backend required checks» (Ruff, tests y origen). Los E2E salen en rojo si fallan, pero no son obligatorios |
 
-- Los E2E usan el frontend de la misma rama que el destino de la PR (`dev`, `release/x.y` o `main`). En una PR de `release/*` o `hotfix/*` hacia `main`, si el frontend tiene una rama con el mismo nombre, usan esa: es la combinación que se desplegará. Si el frontend no tiene la rama necesaria, fallan con un mensaje que lo indica.
+- Los E2E usan el frontend de la misma rama que el destino de la PR (`dev`, `release/x.y` o `main`). En una PR de `release/*` o `hotfix/*` hacia `main`, si el frontend tiene una rama con el mismo nombre, usan esa: es la combinación que se desplegará. Si el frontend no tiene la rama necesaria, fallan con un mensaje que lo indica. En un push a `dev`, `main` o `release/*` (sin PR), si el frontend aún no tiene la rama homónima, se usa `dev` del frontend y se avisa con un `::warning::` en lugar de fallar; `paired_ref` del artefacto registra la rama realmente usada. Los push no cancelan nunca ejecuciones de otros commits.
 - A `main` solo se llega desde `release/*` o `hotfix/*`. Una PR de `dev` directamente a `main` falla: hay que crear `release/x.y` desde `dev`.
 - Un hotfix sale de `main` y, después de fusionarlo, se lleva también a `dev` con una PR desde `hotfix/*`. Si no, la siguiente release lo desharía.
 - Proteger `dev` y `release/*` con checks obligatorios requiere permisos de administrador del repositorio, que el equipo no tiene.
@@ -55,6 +55,8 @@ La base de datos de prueba es temporal. Mantén `-f compose.ci.yaml` en los coma
 
 ## Tests E2E
 
+Mètriques: l'artefacte `test-metrics-e2e` (`metrics-e2e.json`) porta un cas per test de Playwright. El `duration_seconds` d'un cas és el de l'últim intent (el mateix que els `steps`), no la suma dels reintents; als dos repositoris es calcula igual.
+
 El workflow `E2E Playwright Tests` ejecuta el seed y los tests de Playwright del frontend en cada PR a `dev`. Para reproducirlo en local hay dos opciones.
 
 ### Entorno aislado (recomendado)
@@ -87,3 +89,5 @@ Para abrirlo desde tu ordenador, con un túnel SSH (la web y la API quedan en ht
 ```bash
 ssh -N -L 8082:127.0.0.1:8082 <usuario>@<servidor>
 ```
+
+Panell de proves: l'últim pas de `ci.yml` (job de comprovacions requerides) i d'`e2e-playwright.yml` avisa el repo `qa-reports` perquè reculli les mètriques de l'execució. Necessita el secret `QA_REPORTS_TOKEN` (token personal amb permís «Actions: escriptura» només sobre `qa-reports`); sense el secret el pas no fa res, i mai fa fallar el job.

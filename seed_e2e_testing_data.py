@@ -400,6 +400,12 @@ INSERT_REAL_ESTATE_SQL = """
 #   que los flujos comprometen saldo, y cada una pertenece a un solo flujo.
 # - Las gemelas «casi financiadas» se eligen en tiempo de ejecución: hay tres
 #   de cada tipo, una por intento (1 ejecución + 2 reintentos de la CI).
+# - Novedades (US05.3 / US06.3): las de `promotora.e2e` son fijas, y ningún flujo
+#   abre notificaciones con `inversora.e2e` ni con `capital.e2e`, porque abrirlas
+#   las marca como leídas. Única excepción a la regla de solo lectura: el flujo
+#   de novedades publica con `promotora.flujos.e2e`, y solo en «Rehabilitación
+#   Carrer Major». Una novedad no cambia importes ni recuentos. Quien necesite
+#   leerlas registra su propio inversor y compromete saldo en esa oportunidad.
 # ---------------------------------------------------------------------------
 
 E2E_PASSWORD = "Password123!"
@@ -444,7 +450,8 @@ e2e_accounts = [
         "email": FLOWS_PROMOTER_EMAIL,
         "first_name": "Flor",
         "last_name": None,
-        "deposit_cents": 0,
+        # Exactament l'aportació inicial de «Coliving Poble Sec» (US03.2).
+        "deposit_cents": 100_000,
         "promoting_entity": {"legal_name": "Promotora de Flujos E2E S.L."},
     },
 ]
@@ -681,6 +688,56 @@ e2e_opportunities = [
             "pre_investment_valuation_cents": 270_000_000,
         },
     },
+    # Flux de la US03.2: s'hi compromet i es retira saldo. L'objectiu és prou alt perquè
+    # cap reintent la completi, i l'aportació inicial de la promotora no es pot retirar.
+    {
+        "owner": FLOWS_PROMOTER_EMAIL,
+        "type": "real_estate",
+        "title": "Coliving Poble Sec",
+        "description": "Reforma de un edificio de oficinas en un coliving de treinta habitaciones.",
+        "location": e2e_location("Barcelona", "Barcelona"),
+        "target_amount_cents": 50_000_000,
+        "minimum_contribution_cents": 10_000,
+        "deadline": deadline_in(60),
+        "initial_contribution_cents": 100_000,
+        "published_days_ago": 2,
+        "real_estate": {
+            "purpose": "acquisition_and_renovation",
+            "intended_use": "rental",
+            "asset_type": "residential",
+            "surface_m2": "1250.00",
+            "planned_housing_units": 30,
+            "estimated_works_end": date_in(300),
+            "estimated_rental_start": date_in(330),
+            "public_latitude": "41.373000",
+            "public_longitude": "2.162000",
+        },
+    },
+    # Flux de les novetats (US05.3 / US06.3): l'única oportunitat on un flux publica
+    # novetats. No rep cap compromís del seed i l'objectiu és prou alt perquè cap
+    # reintent la completi.
+    {
+        "owner": FLOWS_PROMOTER_EMAIL,
+        "type": "real_estate",
+        "title": "Rehabilitación Carrer Major",
+        "description": "Rehabilitación integral de un edificio de ocho viviendas en el centro histórico.",
+        "location": e2e_location("Vic", "Barcelona"),
+        "target_amount_cents": 40_000_000,
+        "minimum_contribution_cents": 10_000,
+        "deadline": deadline_in(60),
+        "published_days_ago": 2,
+        "real_estate": {
+            "purpose": "acquisition_and_renovation",
+            "intended_use": "rental",
+            "asset_type": "residential",
+            "surface_m2": "720.00",
+            "planned_housing_units": 8,
+            "estimated_works_end": date_in(280),
+            "estimated_rental_start": date_in(310),
+            "public_latitude": "41.930000",
+            "public_longitude": "2.254000",
+        },
+    },
     *near_funded_twins(
         "Ático Último Tramo",
         "Reforma de un ático para alquiler. Solo faltan 500,00 € para completar la financiación.",
@@ -736,12 +793,78 @@ e2e_commitments = [
     (INVESTOR_EMAIL, "Piso en Girona", 10_000),
 ]
 
+# Compromisos que se crean y se retiran enseguida por la API: quedan guardados
+# con `retired_at` pero no cuentan en ningún saldo, capital ni «Mis inversiones».
+# Netos de cero, no cambian ninguna de las cifras esperadas de abajo.
+e2e_retired_commitments = [
+    (INVESTOR_EMAIL, "Piso en Girona", 20_000),
+]
+
+# Novedades que `promotora.e2e` publica por la API, de la más antigua a la más
+# reciente. Las reciben `capital.e2e` e `inversora.e2e`, que invierten en las dos
+# oportunidades. `days_ago` retrasa la fecha por SQL: la publicación no admite
+# elegirla. Todas son posteriores a la publicación de su oportunidad.
+e2e_announcements = [
+    {
+        "opportunity": "Cervecera artesana en Girona",
+        "title": "Novedades del proyecto",
+        "message": "Hemos completado la primera fase del proyecto y la nueva línea de embotellado ya está en pruebas.",
+        "days_ago": 2,
+    },
+    {
+        "opportunity": "Piso en Girona",
+        "title": "Licencia de obras concedida",
+        # Más larga que la vista previa de la lista (140 caracteres) y con saltos de línea.
+        "message": (
+            "El ayuntamiento ha concedido la licencia de obras.\n\n"
+            "La empresa constructora empezará los trabajos la próxima semana y prevé "
+            "terminar la cocina y las instalaciones en dos meses. Os iremos informando "
+            "de cada fase a medida que avance la rehabilitación."
+        ),
+        "days_ago": 1,
+    },
+    {
+        "opportunity": "Piso en Girona",
+        "title": "Avance de las obras",
+        "message": "Las obras de rehabilitación han comenzado. Os informaremos de los próximos avances.",
+        "days_ago": 0,
+    },
+]
+# La única novedad que `inversora.e2e` ya ha abierto.
+E2E_READ_ANNOUNCEMENT = "Novedades del proyecto"
+E2E_ANNOUNCEMENTS_FLOW_OPPORTUNITY = "Rehabilitación Carrer Major"
+
+E2E_ANNOUNCEMENT_DATE_SQL = """
+    UPDATE public.opportunity_announcements AS a
+    SET published_at = %(published_at)s
+    FROM public.opportunities AS o
+    JOIN public.users AS u ON u.id = o.user_id
+    WHERE a.opportunity_id = o.id AND u.email = %(owner)s
+      AND o.title = %(opportunity)s AND a.title = %(title)s
+"""
+
 # Estado que debe quedar tras el seed; `verify_e2e_data` lo comprueba por la API.
+# Notificaciones de cada cuenta, de la más reciente a la más antigua: (título, leída).
+E2E_EXPECTED_NOTIFICATIONS = {
+    INVESTOR_EMAIL: [
+        ("Avance de las obras", False),
+        ("Licencia de obras concedida", False),
+        ("Novedades del proyecto", True),
+    ],
+    CAPITAL_EMAIL: [
+        ("Avance de las obras", False),
+        ("Licencia de obras concedida", False),
+        ("Novedades del proyecto", False),
+    ],
+    # Quien publica no se notifica a sí mismo, y nadie ha publicado aún en las de flujos.
+    PORTFOLIO_PROMOTER_EMAIL: [],
+    FLOWS_PROMOTER_EMAIL: [],
+}
 E2E_EXPECTED_WALLETS = {
     CAPITAL_EMAIL: (0, 93_630_000),
     INVESTOR_EMAIL: (123_456, 195_000),
     PORTFOLIO_PROMOTER_EMAIL: (300_000, 500_000),
-    FLOWS_PROMOTER_EMAIL: (0, 0),
+    FLOWS_PROMOTER_EMAIL: (0, 100_000),
 }
 E2E_EXPECTED_PORTFOLIO_SUMMARY = {
     "committed_cents": 26_175_000,
@@ -754,12 +877,21 @@ E2E_EXPECTED_INVESTMENTS_SUMMARY = {
     "commitments_count": 5,
     "in_funding_count": 3,
 }
+# Compromisos retirables en «Mis inversiones»: los de oportunidades en financiación,
+# salvo la aportación inicial de la entidad promotora, que nunca se puede retirar.
+# `promotora.flujos.e2e` té l'aportació inicial d'una oportunitat en finançament (US03.2 c8).
+E2E_EXPECTED_RETIRABLE_COUNT = {
+    INVESTOR_EMAIL: 3,
+    PORTFOLIO_PROMOTER_EMAIL: 0,
+    FLOWS_PROMOTER_EMAIL: 0,
+}
 E2E_EXPECTED_COMMITTED = {
     "Piso en Girona": 3_000_000,
     "Parcela Rústica Cadí": 0,
     "Cervecera artesana en Girona": 18_450_000,
     "Residencial Riera Alta": 4_500_000,
     "Movilidad Eléctrica Garraf": 18_450_000,
+    "Coliving Poble Sec": 100_000,
     **{f"Ático Último Tramo {number}": 4_950_000 for number in (1, 2, 3)},
     **{f"Biotech Ronda Final {number}": 9_950_000 for number in (1, 2, 3)},
 }
@@ -1169,6 +1301,22 @@ def commit_e2e_funds(client: httpx.Client, backend_url: str, block: dict) -> Non
         fail_unless(response, 201, f"Comprometer {amount_cents} céntimos en «{title}»")
     print(f"✅ Compromisos E2E creados: {len(e2e_commitments)}")
 
+    for email, title, amount_cents in e2e_retired_commitments:
+        opportunity_id = block["opportunity_ids"][title]
+        response = client.post(
+            f"{backend_url}/api/opportunities/{opportunity_id}/commitments",
+            json={"amount_cents": amount_cents},
+            headers=block["sessions"][email],
+        )
+        fail_unless(response, 201, f"Comprometer {amount_cents} céntimos en «{title}»")
+        commitment_id = response.json()["commitment"]["id"]
+        response = client.post(
+            f"{backend_url}/api/opportunities/{opportunity_id}/commitments/{commitment_id}/retire",
+            headers=block["sessions"][email],
+        )
+        fail_unless(response, 200, f"Retirar el compromiso {commitment_id} de «{title}»")
+    print(f"✅ Compromisos E2E retirados: {len(e2e_retired_commitments)}")
+
     now = datetime.now(UTC)
     # Vencida hace dos días; cerrada ahora mismo.
     moments = {"expired": now - timedelta(days=2), "closed": now, "rejected": None}
@@ -1188,6 +1336,50 @@ def commit_e2e_funds(client: httpx.Client, backend_url: str, block: dict) -> Non
         ]
     )
     print("✅ Estados finales E2E aplicados (vencida, cerrada y rechazada)")
+
+
+def publish_e2e_announcements(client: httpx.Client, backend_url: str, block: dict) -> None:
+    """Publica las novedades por la API y deja una leída para `inversora.e2e`."""
+    now = datetime.now(UTC)
+    promoter = block["sessions"][PORTFOLIO_PROMOTER_EMAIL]
+    backdated = []
+    for announcement in e2e_announcements:
+        opportunity_id = block["opportunity_ids"][announcement["opportunity"]]
+        response = client.post(
+            f"{backend_url}/api/opportunities/{opportunity_id}/announcements",
+            json={"title": announcement["title"], "message": announcement["message"]},
+            headers=promoter,
+        )
+        fail_unless(response, 201, f"Publicar la novedad «{announcement['title']}»")
+        if announcement["days_ago"]:
+            backdated.append(
+                (
+                    E2E_ANNOUNCEMENT_DATE_SQL,
+                    {
+                        "owner": PORTFOLIO_PROMOTER_EMAIL,
+                        "opportunity": announcement["opportunity"],
+                        "title": announcement["title"],
+                        "published_at": now - timedelta(days=announcement["days_ago"]),
+                    },
+                )
+            )
+    run_e2e_sql(backdated)
+    print(f"✅ Novedades E2E publicadas: {len(e2e_announcements)}")
+
+    # Abrirla por la API es la única manera de marcarla como leída.
+    investor = block["sessions"][INVESTOR_EMAIL]
+    response = client.get(f"{backend_url}/api/me/notifications", headers=investor)
+    fail_unless(response, 200, "Consultar las notificaciones de la inversora")
+    (notification_id,) = [
+        item["id"]
+        for item in response.json()["notifications"]
+        if item["title"] == E2E_READ_ANNOUNCEMENT
+    ]
+    response = client.get(
+        f"{backend_url}/api/me/notifications/{notification_id}", headers=investor
+    )
+    fail_unless(response, 200, f"Leer la notificación «{E2E_READ_ANNOUNCEMENT}»")
+    print(f"✅ Notificación E2E leída por la inversora: {E2E_READ_ANNOUNCEMENT}")
 
 
 def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None:
@@ -1222,6 +1414,13 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
     expect("Resumen de «Mis oportunidades»", portfolio["summary"], E2E_EXPECTED_PORTFOLIO_SUMMARY)
     investments = get("/api/me/commitments", INVESTOR_EMAIL)
     expect("Resumen de «Mis inversiones»", investments["summary"], E2E_EXPECTED_INVESTMENTS_SUMMARY)
+    for email, retirable in E2E_EXPECTED_RETIRABLE_COUNT.items():
+        commitments = get("/api/me/commitments", email)["commitments"]
+        expect(
+            f"Compromisos retirables de {email}",
+            sum(item["can_retire"] for item in commitments),
+            retirable,
+        )
 
     catalog = {item["title"]: item for item in get("/api/opportunities")}
     for title, committed in E2E_EXPECTED_COMMITTED.items():
@@ -1234,6 +1433,30 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
         expect(f"«{title}» en el catálogo", title in catalog, False)
     for opportunity in opportunities:
         expect(f"«{opportunity['title']}» en el catálogo", opportunity["title"] in catalog, True)
+
+    for email, expected in E2E_EXPECTED_NOTIFICATIONS.items():
+        received = get("/api/me/notifications", email)
+        expect(
+            f"Notificaciones de {email}",
+            [(item["title"], item["is_read"]) for item in received["notifications"]],
+            expected,
+        )
+        expect(
+            f"Notificaciones sin leer de {email}",
+            received["unread_count"],
+            sum(not is_read for _, is_read in expected),
+        )
+    flows_portfolio = {
+        item["title"]: item
+        for item in get("/api/me/opportunities", FLOWS_PROMOTER_EMAIL)["opportunities"]
+    }
+    expect(
+        f"«{E2E_ANNOUNCEMENTS_FLOW_OPPORTUNITY}» admite novedades",
+        flows_portfolio.get(E2E_ANNOUNCEMENTS_FLOW_OPPORTUNITY, {}).get(
+            "can_publish_announcements"
+        ),
+        True,
+    )
 
     for name, kind in (("Ático Último Tramo", "real_estate"), ("Biotech Ronda Final", "equity")):
         twins = get("/api/opportunities", name=name, type=kind)
@@ -1368,6 +1591,7 @@ def seed_database(backend_url: str) -> None:
 
         # Con todo publicado, el capital se compromete por la API.
         commit_e2e_funds(client, backend_url, e2e_block)
+        publish_e2e_announcements(client, backend_url, e2e_block)
         verify_e2e_data(client, backend_url, e2e_block)
 
 
