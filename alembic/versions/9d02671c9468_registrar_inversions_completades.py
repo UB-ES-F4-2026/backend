@@ -22,5 +22,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Manté estable el resultat fins que s'hagi eliminat la columna.
+    op.execute("LOCK TABLE commitments IN ACCESS EXCLUSIVE MODE")
+    completed = op.get_bind().scalar(sa.text(
+        "SELECT EXISTS (SELECT 1 FROM commitments WHERE completed_at IS NOT NULL)"
+    ))
+    if completed:
+        raise RuntimeError("Cannot downgrade while completed investments exist")
     op.drop_constraint(op.f('ck_commitments_retired_or_completed'), 'commitments', type_='check')
     op.drop_column('commitments', 'completed_at')
