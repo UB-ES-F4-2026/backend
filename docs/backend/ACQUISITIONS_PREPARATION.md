@@ -52,8 +52,8 @@ no es considera completada cap adquisició anterior sense evidència.
 panell i l'indicador d'auth/me també exclouen les completades.
 
 La #148 haurà d'informar aquesta data en la mateixa transacció que completa
-les inversions i consumeix el saldo reservat. Encara cal acordar el procediment
-extern de compleció indicat a Trello; aquesta tasca no el decideix.
+les inversions i consumeix el saldo reservat. El procediment acordat i implementat per la #148 és confirmar una operació
+externa ja completada; vegeu [ACQUISITION_COMPLETION.md](ACQUISITION_COMPLETION.md).
 
 ## Criteris i comprovacions
 
