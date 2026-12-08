@@ -11,13 +11,15 @@ from app.models.commitment import Commitment
 from tests.integration_support import IntegrationTestCase
 
 
-class CompletionMigrationTest(IntegrationTestCase):
+class CompletionMigrationCase(IntegrationTestCase):
     def migrate(self, direction, revision):
         config = Config("/app/alembic.ini")
         with self.isolated.begin() as connection:
             config.attributes["connection"] = connection
             getattr(command, direction)(config, revision)
 
+
+class CompletionMigrationTest(CompletionMigrationCase):
     def test_upgrade_preserves_reserves_and_completed_cannot_also_be_retired(self):
         owner = self.new_actor(promoter=True)
         investor = self.new_actor(available_cents=10_000)
@@ -41,6 +43,8 @@ class CompletionMigrationTest(IntegrationTestCase):
                 db.commit()
             db.rollback()
 
+
+class CompletedInvestmentDowngradeTest(CompletionMigrationCase):
     def test_downgrade_preserves_a_completed_investment_and_its_wallet(self):
         owner = self.new_actor(promoter=True)
         investor = self.new_actor(available_cents=100_000)

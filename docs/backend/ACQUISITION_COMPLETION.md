@@ -87,7 +87,7 @@ Les unitàries cobreixen confirmació estricta, estats, duplicat, agrupació i
 inconsistències; les d'integració cobreixen saldos i historial dels dos tipus,
 retirats i aportació inicial, altres reserves, sessió i rol, fallades de commit,
 errors inesperats i concurrència real sobre PostgreSQL. Es prova la migració
-reversible i la restricció. El seed crea dos comptes sintètics independents,
+reversible mentre no hi hagi inversions completades, el bloqueig del downgrade quan ja n’hi ha i la restricció. El seed crea dos comptes sintètics independents,
 finança i completa una immobiliària i una empresa per les API reals i verifica
 historial, reserves consumides, exclusió del panell i duplicats. No altera
 les xifres dels comptes existents ni completa la pendent de la #147.
