@@ -114,6 +114,24 @@ class EditingTestCase(IntegrationTestCase):
                 setattr(opportunity, name, value)
             db.commit()
 
+    def race(self, opportunity_id: int, first, second):
+        """Executa dues peticions que esperen, en aquest ordre, el bloqueig de l'oportunitat."""
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with self.isolated.connect() as connection:
+                connection.execute(
+                    text("SELECT id FROM opportunities WHERE id = :id FOR UPDATE"),
+                    {"id": opportunity_id},
+                )
+                first_future = pool.submit(first, self.new_client())
+                self.wait_until_blocked(1)
+                second_future = pool.submit(second, self.new_client())
+                self.wait_until_blocked(2)
+                connection.rollback()
+            return (
+                first_future.result(timeout=THREAD_TIMEOUT),
+                second_future.result(timeout=THREAD_TIMEOUT),
+            )
+
     def snapshot(self, opportunity_id: int) -> dict:
         """Tot el que una edició fallida no pot haver tocat."""
         opportunity = self.stored(opportunity_id)
@@ -593,24 +611,6 @@ class EditingAtomicityTest(EditingTestCase):
 
 
 class EditingConcurrencyTest(EditingTestCase):
-    def race(self, opportunity_id: int, first, second):
-        """Executa dues peticions que esperen, en aquest ordre, el bloqueig de l'oportunitat."""
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            with self.isolated.connect() as connection:
-                connection.execute(
-                    text("SELECT id FROM opportunities WHERE id = :id FOR UPDATE"),
-                    {"id": opportunity_id},
-                )
-                first_future = pool.submit(first, self.new_client())
-                self.wait_until_blocked(1)
-                second_future = pool.submit(second, self.new_client())
-                self.wait_until_blocked(2)
-                connection.rollback()
-            return (
-                first_future.result(timeout=THREAD_TIMEOUT),
-                second_future.result(timeout=THREAD_TIMEOUT),
-            )
-
     def test_a_contribution_that_arrives_first_blocks_the_edit(self):
         opportunity_id = self.create_opportunity(self.promoter, publish=True)["id"]
         investor = self.new_actor(available_cents=10_000)

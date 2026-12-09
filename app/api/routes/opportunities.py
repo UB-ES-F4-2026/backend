@@ -1,4 +1,4 @@
-"""Crear, consultar i editar oportunitats d'inversió."""
+"""Crear, consultar, editar i cancel·lar oportunitats d'inversió."""
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated
@@ -41,6 +41,7 @@ from app.core.opportunity_editing import (
     OpportunityNotManageable,
     TargetBelowCommitted,
     UnknownImages,
+    cancel_opportunity,
     edit_opportunity,
     external_commitments_exist,
     has_external_commitments,
@@ -263,6 +264,37 @@ def edit_http_error(exception: Exception) -> Exception:
     return exception
 
 
+@router.post("/{opportunity_id}/cancel", response_model=PromoterOpportunityEditRead)
+def cancel_own_opportunity(
+    opportunity_id: int,
+    current_user: CurrentUser,
+    db: DbSession,
+    response: Response,
+) -> PromoterOpportunityEditRead:
+    """Cancel·la una oportunitat pròpia i retorna a l'entitat els seus imports (US06.2).
+
+    Sota les mateixes condicions que l'edició: pendent de revisió o en
+    finançament i sense compromisos vigents d'altres inversors. En una sola
+    transacció, l'oportunitat passa a cancel·lada (deixa de ser pública i
+    d'admetre aportacions) i els compromisos vigents de l'entitat tornen al seu
+    saldo disponible. Una oportunitat ja cancel·lada no es pot tornar a
+    cancel·lar (409): els imports no s'abonen dues vegades. Retorna les dades
+    de l'oportunitat cancel·lada.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    ensure_promoter(db, current_user.id)
+    try:
+        opportunity = cancel_opportunity(
+            db, user_id=current_user.id, opportunity_id=opportunity_id
+        )
+        read = to_edit_read(db, opportunity)
+        db.commit()
+    except Exception as exception:
+        db.rollback()
+        raise edit_http_error(exception) from None
+    return read
+
+
 @router.get("/{opportunity_id}/images/{image_id}")
 def get_opportunity_image(
     opportunity_id: int,
@@ -457,8 +489,8 @@ def get_my_opportunities(
     """Oportunitats de l'entitat promotora de l'usuari autenticat.
 
     Llista les publicades, també les finançades, vençudes o tancades, i les
-    pendents de revisió; les rebutjades que no s'han arribat a publicar no hi
-    surten. «Publicada» vol dir amb data de publicació, el mateix criteri que
+    pendents de revisió; les rebutjades que no s'han arribat a publicar i les
+    cancel·lades no hi surten. «Publicada» vol dir amb data de publicació, el mateix criteri que
     `published_projects_count` al perfil de l'entitat. Les pendents de revisió
     es llisten però no compten al capital compromès ni com a publicades.
     """
@@ -469,6 +501,7 @@ def get_my_opportunities(
         select(Opportunity, investors_count, external_commitments_exist)
         .where(
             Opportunity.user_id == current_user.id,
+            Opportunity.status != OpportunityStatus.CANCELLED,
             or_(
                 Opportunity.date_published.is_not(None),
                 Opportunity.status == OpportunityStatus.DRAFT,

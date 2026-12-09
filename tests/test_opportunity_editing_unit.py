@@ -116,6 +116,8 @@ class ManageableTest(unittest.TestCase):
             "expired": {"deadline": NOW},
             "closed": {"status": OpportunityStatus.CLOSED, "date_closed": NOW},
             "rejected": {"status": OpportunityStatus.REJECTED},
+            # Una segona cancel·lació la troba ja cancel·lada.
+            "cancelled": {"status": OpportunityStatus.CANCELLED},
         }
         for reason, changes in cases.items():
             with self.subTest(reason=reason):

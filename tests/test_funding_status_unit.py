@@ -114,6 +114,20 @@ class FundingStatusTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(funding_status(rejected, NOW), FundingStatus.REJECTED)
 
+    def test_a_cancelled_opportunity_is_cancelled_whatever_its_capital_and_deadline(self):
+        cases = {
+            "sense publicar": opportunity(status=OpportunityStatus.CANCELLED, date_published=None),
+            "després d'haver estat publicada": opportunity(status=OpportunityStatus.CANCELLED),
+            "amb el termini vençut": opportunity(
+                status=OpportunityStatus.CANCELLED, deadline=NOW - timedelta(days=5)
+            ),
+        }
+        for name, cancelled in cases.items():
+            with self.subTest(name):
+                self.assertEqual(funding_status(cancelled, NOW), FundingStatus.CANCELLED)
+                with self.assertRaises(OpportunityNotFundable):
+                    ensure_in_funding(cancelled, NOW)
+
     def test_only_in_funding_opportunities_accept_contributions(self):
         """`ensure_in_funding` i `funding_status` no es poden contradir."""
         closed = {"status": OpportunityStatus.CLOSED, "date_closed": NOW - timedelta(days=1)}
@@ -124,6 +138,7 @@ class FundingStatusTest(unittest.TestCase):
             opportunity(**closed),
             opportunity(status=OpportunityStatus.DRAFT, date_published=None),
             opportunity(status=OpportunityStatus.REJECTED, date_published=None),
+            opportunity(status=OpportunityStatus.CANCELLED),
         ]
         seen = set()
         for case in cases:
