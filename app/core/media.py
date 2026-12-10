@@ -1,10 +1,13 @@
 """Gestió local dels fitxers multimèdia de les oportunitats."""
+import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
 from fastapi import UploadFile
+
+logger = logging.getLogger(__name__)
 
 MEDIA_ROOT = Path("/app/media")
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -141,4 +144,7 @@ def delete_stored_images(stored_images: Iterable[StoredImage]) -> None:
 def delete_storage_keys(storage_keys: Iterable[str]) -> None:
     """Elimina fitxers d'imatges ja esborrades de la base de dades (després del commit)."""
     for storage_key in storage_keys:
-        (MEDIA_ROOT / storage_key).unlink(missing_ok=True)
+        try:
+            (MEDIA_ROOT / storage_key).unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Fitxer pendent de neteja després del commit: %s", storage_key, exc_info=True)

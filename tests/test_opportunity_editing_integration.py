@@ -8,6 +8,8 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text
@@ -190,6 +192,21 @@ class EditOpportunityTest(EditingTestCase):
             ("Rehabilitació d'un mas", "Olot, Girona, Espanya", 150_000),
         )
         self.assertEqual(self.editable(self.promoter, created["id"]), body)
+
+    def test_unknown_location_field_rejects_the_whole_edit(self):
+        opportunity_id = self.create_opportunity(self.promoter)["id"]
+        before = self.editable(self.promoter, opportunity_id)
+        response = self.edit(self.promoter, opportunity_id, {
+            "title": "Nou títol",
+            "location": {**before["location"], "postal_code": "08001"},
+        })
+
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertIn(
+            ("extra_forbidden", ("location", "postal_code")),
+            [(error["type"], tuple(error["loc"])) for error in response.json()["detail"]],
+        )
+        self.assertEqual(self.editable(self.promoter, opportunity_id), before)
 
     def test_editing_a_published_opportunity_keeps_it_published(self):
         opportunity_id = self.create_opportunity(self.promoter, publish=True)["id"]
@@ -540,6 +557,29 @@ class EditingImagesTest(EditingTestCase):
         self.assertEqual(set(keys), files)
         removed = self.promoter.client.get(f"/api/opportunities/{created['id']}/images/{first}")
         self.assertEqual(removed.status_code, 404)
+
+    def test_cleanup_error_preserves_success_and_continues_with_other_files(self):
+        created = self.create_opportunity(self.promoter, images=[PNG_IMAGE, WEBP_IMAGE])
+        opportunity_id = created["id"]
+        first, second = self.storage_keys(opportunity_id)
+        unlink = Path.unlink
+
+        def fail_first(path, *, missing_ok=False):
+            if path.name == Path(first).name:
+                raise PermissionError("Fitxer ocupat")
+            return unlink(path, missing_ok=missing_ok)
+
+        with patch.object(Path, "unlink", fail_first), self.assertLogs("app.core.media") as logs:
+            body = self.edit_ok(opportunity_id, {"image_ids": []}, [JPEG_IMAGE])
+
+        self.assertIn(first, logs.output[0])
+        self.assertEqual(self.editable(self.promoter, opportunity_id), body)
+        self.assertEqual([image["content_type"] for image in body["images"]], ["image/jpeg"])
+        (replacement,) = self.storage_keys(opportunity_id)
+        files = {path.as_posix() for path in self.stored_files()}
+        self.assertIn(first, files)
+        self.assertNotIn(second, files)
+        self.assertIn(replacement, files)
 
     def test_reordering_alone_swaps_positions(self):
         created = self.create_opportunity(self.promoter, images=[PNG_IMAGE, WEBP_IMAGE])

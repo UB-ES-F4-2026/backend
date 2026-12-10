@@ -205,6 +205,10 @@ class BusinessOpportunityUpdate(BaseModel):
     pre_investment_valuation_cents: AmountCents | None = None
 
 
+class OpportunityLocationUpdate(OpportunityLocationCreate):
+    model_config = ConfigDict(extra="forbid")
+
+
 class OpportunityUpdate(BaseModel):
     """Edició parcial d'una oportunitat (US06.2), amb semàntica de PATCH.
 
@@ -220,7 +224,7 @@ class OpportunityUpdate(BaseModel):
 
     title: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = Field(default=None, min_length=1)
-    location: OpportunityLocationCreate | None = None
+    location: OpportunityLocationUpdate | None = None
     target_amount_cents: AmountCents | None = None
     minimum_contribution_cents: AmountCents | None = None
     deadline: datetime | None = None
