@@ -33,16 +33,15 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Espera les escriptures en curs i protegeix la comprovació fins al canvi de tipus.
+    op.execute("LOCK TABLE opportunities IN ACCESS EXCLUSIVE MODE")
     if op.get_bind().scalar(
         sa.text("SELECT 1 FROM opportunities WHERE status = 'cancelled' LIMIT 1")
     ) is not None:
         raise RuntimeError(
             "No es pot fer downgrade: Encara hi ha oportunitats amb estat 'cancelled'."
         )
-        
-    # Una cancel·lada no té equivalent anterior; com que ja no és pública ni
-    # admet inversions, la més propera és una de rebutjada.
-    op.execute("UPDATE opportunities SET status = 'rejected' WHERE status = 'cancelled'")
+
     # PostgreSQL no permet treure un valor d'un enum: es recrea el tipus sense
     # ell, com a la migració 0009, i amb ell els CHECK que en depenen.
     for name in STATUS_CHECKS:

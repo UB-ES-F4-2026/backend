@@ -3,7 +3,9 @@
 La reversió no pot convertir les cancel·lacions en un altre estat: si n'hi ha,
 es rebutja i la base de dades queda exactament com estava.
 """
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 from alembic import command
@@ -157,6 +159,36 @@ class CancelledStatusMigrationTest(unittest.TestCase):
 
         self.assertEqual(self.current_revision(), REVISION)
         self.assertEqual(self.status_labels()[-1], "cancelled")
+
+    def test_downgrade_waits_for_a_concurrent_cancellation(self):
+        opportunity_id = self.insert_opportunity("published")
+        waiting_for_writer = text("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_locks
+                WHERE relation = 'opportunities'::regclass
+                  AND mode = 'AccessExclusiveLock' AND NOT granted
+                  AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+            )
+        """)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with self.isolated.begin() as writer:
+                writer.execute(
+                    text("UPDATE opportunities SET status = 'cancelled' WHERE id = :id"),
+                    {"id": opportunity_id},
+                )
+                downgrade = pool.submit(self.migrate, command.downgrade, PREVIOUS_REVISION)
+                # Observem el bloqueig real abans de confirmar la cancel·lació.
+                deadline = time.monotonic() + 10
+                while not writer.scalar(waiting_for_writer):
+                    if downgrade.done() or time.monotonic() >= deadline:
+                        self.fail("La migració no ha esperat la cancel·lació en curs")
+                    time.sleep(0.02)
+
+            with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                downgrade.result(timeout=10)
+
+        self.assertEqual(self.current_revision(), REVISION)
+        self.assertEqual(self.opportunity(opportunity_id), ("cancelled", 0))
 
     def test_with_a_cancellation_the_downgrade_is_rejected_and_nothing_changes(self):
         cancelled = self.insert_opportunity("cancelled")
