@@ -276,6 +276,34 @@ class CancellationRollbackTest(CancellationTestCase):
         self.assertEqual(self.balances(self.promoter.id), (15_000, 15_000))
 
 
+    def test_active_commitments_without_a_wallet_reject_the_cancellation(self):
+        # Dades inconsistents: hi ha imports per retornar, però no hi ha on abonar-los.
+        self.deposit(self.promoter.id, 30_000)
+        opportunity_id = self.create_opportunity(
+            self.promoter, publish=True, initial_contribution_cents=10_000
+        )["id"]
+        self.assertEqual(self.commit(self.promoter, opportunity_id, 5_000).status_code, 201)
+        with self.isolated.begin() as connection:
+            connection.execute(
+                text("DELETE FROM wallets WHERE user_id = :id"), {"id": self.promoter.id}
+            )
+        before = self.snapshot(opportunity_id)
+        client = TestClient(app, base_url="https://testserver", raise_server_exceptions=False)
+
+        response = self.cancel(self.promoter, opportunity_id, client=client)
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(self.snapshot(opportunity_id), before)
+        stored = self.stored(opportunity_id)
+        self.assertEqual(
+            (stored.status, stored.committed_cents), (OpportunityStatus.PUBLISHED, 15_000)
+        )
+        self.assertEqual(
+            [(c.amount_cents, c.retired_at) for c in self.commitments(opportunity_id=opportunity_id)],
+            [(10_000, None), (5_000, None)],
+        )
+
+
 class CancellationConcurrencyTest(CancellationTestCase):
     def test_a_contribution_that_arrives_first_blocks_the_cancellation(self):
         opportunity_id = self.create_opportunity(self.promoter, publish=True)["id"]

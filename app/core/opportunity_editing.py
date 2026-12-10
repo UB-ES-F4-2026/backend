@@ -471,7 +471,8 @@ def cancel_opportunity(db: Session, *, user_id: int, opportunity_id: int) -> Opp
     cancel·lada: ja no és pública ni admet aportacions. Una segona cancel·lació
     ja no la troba gestionable i no torna a abonar res.
 
-    Llança `OpportunityNotFound` o `OpportunityNotManageable` sense haver
+    Llança `OpportunityNotFound`, `OpportunityNotManageable` o `WalletNotFound`
+    (hi ha imports per retornar però l'entitat no té wallet) sense haver
     modificat res.
     """
     opportunity = lock_own_opportunity(db, user_id=user_id, opportunity_id=opportunity_id)

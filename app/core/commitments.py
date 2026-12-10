@@ -75,6 +75,14 @@ class InitialContributionNotRetirable(CommitmentError):
         self.commitment_id = commitment_id
 
 
+class WalletNotFound(CommitmentError):
+    """L'usuari té compromisos vigents però no té wallet: les dades són inconsistents."""
+
+    def __init__(self, user_id: int) -> None:
+        super().__init__(f"User {user_id} has active commitments but no wallet")
+        self.user_id = user_id
+
+
 class CommitmentNotRetirable(CommitmentError):
     def __init__(self, commitment_id: int, status: FundingStatus) -> None:
         super().__init__(f"Commitment {commitment_id} can no longer be retired ({status.value})")
@@ -233,7 +241,8 @@ def retire_commitments_by_user(
     ordre que `reserve_funds` i `release_funds`. Inclou l'aportació inicial i no
     comprova si l'oportunitat està en finançament: qui la crida decideix si la
     retirada és vàlida. Els compromisos ja retirats no es tornen a abonar.
-    Retorna els compromisos retirats; cap si l'usuari no en tenia.
+    Retorna els compromisos retirats; cap si l'usuari no en tenia. Si en té
+    però no té wallet, llança `WalletNotFound` sense haver modificat res.
     """
     wallet = lock_wallet(db, user_id)
     commitments = list(
@@ -249,9 +258,11 @@ def retire_commitments_by_user(
             .execution_options(populate_existing=True)
         )
     )
-    # Sense wallet no hi pot haver cap compromís seu: tot compromís en descompta saldo.
-    if not commitments or wallet is None:
+    if not commitments:
         return []
+    # Tot compromís en descompta saldo: sense wallet, l'import no es pot retornar.
+    if wallet is None:
+        raise WalletNotFound(user_id)
 
     released_cents = sum(commitment.amount_cents for commitment in commitments)
     wallet.committed_cents -= released_cents
