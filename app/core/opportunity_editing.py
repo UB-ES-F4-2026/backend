@@ -1,4 +1,4 @@
-"""Edició d'una oportunitat pròpia abans de rebre fons d'altres inversors (US06.2).
+"""Edició i cancel·lació d'una oportunitat pròpia abans de rebre fons d'altres inversors (US06.2).
 
 Una edició és parcial (PATCH), però el resultat ha de ser una oportunitat tan
 vàlida com una de nova: el parche s'aplica sobre l'estat actual i el resultat es
@@ -16,13 +16,18 @@ from datetime import UTC, datetime
 from sqlalchemy import ColumnElement, and_, func, select
 from sqlalchemy.orm import Session
 
-from app.core.commitments import InsufficientFunds, OpportunityNotFound, lock_opportunity
+from app.core.commitments import (
+    InsufficientFunds,
+    OpportunityNotFound,
+    lock_opportunity,
+    retire_commitments_by_user,
+)
 from app.core.funding import FundingStatus, funding_status
 from app.core.media import StagedImage, StoredImage, delete_stored_images, persist_staged_images
 from app.core.wallet import lock_wallet
 from app.models.business_opportunity import BusinessOpportunity
 from app.models.commitment import Commitment
-from app.models.opportunity import Opportunity
+from app.models.opportunity import Opportunity, OpportunityStatus
 from app.models.opportunity_image import OpportunityImage
 from app.models.real_estate_opportunity import RealEstateOpportunity
 from app.schemas.opportunity import OpportunityCreate, OpportunityUpdate
@@ -452,6 +457,36 @@ def edit_opportunity(
     stored = apply_images(db, opportunity, plan, staged_images)
     db.flush()
     return EditResult(opportunity, stored, removed_keys, changed=True)
+
+
+def cancel_opportunity(db: Session, *, user_id: int, opportunity_id: int) -> Opportunity:
+    """Cancel·la una oportunitat pròpia dins la transacció de qui la crida.
+
+    Sota les mateixes condicions que l'edició: pendent de revisió o en
+    finançament i sense compromisos vigents d'altres inversors. Bloqueja
+    l'oportunitat abans de comprovar-ho, de manera que una aportació simultània
+    o bé arriba abans (i la cancel·lació falla) o bé espera i la troba ja
+    cancel·lada. Retorna al saldo disponible de l'entitat tots els seus
+    compromisos vigents, inclosa l'aportació inicial, i deixa l'oportunitat
+    cancel·lada: ja no és pública ni admet aportacions. Una segona cancel·lació
+    ja no la troba gestionable i no torna a abonar res.
+
+    Llança `OpportunityNotFound`, `OpportunityNotManageable` o `WalletNotFound`
+    (hi ha imports per retornar però l'entitat no té wallet) sense haver
+    modificat res.
+    """
+    opportunity = lock_own_opportunity(db, user_id=user_id, opportunity_id=opportunity_id)
+    # L'hora es pren amb el bloqueig ja obtingut: una espera no la pot desfasar.
+    now = datetime.now(UTC)
+    ensure_manageable(
+        opportunity,
+        has_external_commitments=has_external_commitments(db, opportunity),
+        now=now,
+    )
+    retire_commitments_by_user(db, user_id=user_id, opportunity=opportunity, now=now)
+    opportunity.status = OpportunityStatus.CANCELLED
+    db.flush()
+    return opportunity
 
 
 # --- Consultes per a «Mis oportunidades» -----------------------------------------

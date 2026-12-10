@@ -2,7 +2,8 @@
 
 Les rutes que comprometen una aportació o una inversió, i la creació d'una
 oportunitat amb aportació inicial, fan servir `reserve_funds`; la retirada d'un
-compromís fa el camí invers amb `release_funds`. Cap funció
+compromís fa el camí invers amb `release_funds`, i la cancel·lació d'una
+oportunitat retira tots els de l'entitat amb `retire_commitments_by_user`. Cap funció
 d'aquest mòdul fa `commit()`: la transacció és de qui les crida, que també
 tradueix les excepcions a la resposta HTTP que li correspongui.
 """
@@ -72,6 +73,14 @@ class InitialContributionNotRetirable(CommitmentError):
     def __init__(self, commitment_id: int) -> None:
         super().__init__(f"Commitment {commitment_id} is the promoter's initial contribution")
         self.commitment_id = commitment_id
+
+
+class WalletNotFound(CommitmentError):
+    """L'usuari té compromisos vigents però no té wallet: les dades són inconsistents."""
+
+    def __init__(self, user_id: int) -> None:
+        super().__init__(f"User {user_id} has active commitments but no wallet")
+        self.user_id = user_id
 
 
 class CommitmentNotRetirable(CommitmentError):
@@ -220,6 +229,49 @@ def reserve_funds(
     db.add(commitment)
     db.flush()
     return commitment
+
+
+def retire_commitments_by_user(
+    db: Session, *, user_id: int, opportunity: Opportunity, now: datetime
+) -> list[Commitment]:
+    """Retira tots els compromisos vigents de l'usuari a l'oportunitat i n'abona l'import.
+
+    Dins la transacció de qui la crida, amb l'oportunitat ja bloquejada per
+    `lock_opportunity`: bloqueja el wallet i després els compromisos, el mateix
+    ordre que `reserve_funds` i `release_funds`. Inclou l'aportació inicial i no
+    comprova si l'oportunitat està en finançament: qui la crida decideix si la
+    retirada és vàlida. Els compromisos ja retirats no es tornen a abonar.
+    Retorna els compromisos retirats; cap si l'usuari no en tenia. Si en té
+    però no té wallet, llança `WalletNotFound` sense haver modificat res.
+    """
+    wallet = lock_wallet(db, user_id)
+    commitments = list(
+        db.scalars(
+            select(Commitment)
+            .where(
+                Commitment.user_id == user_id,
+                Commitment.opportunity_id == opportunity.id,
+                Commitment.retired_at.is_(None),
+            )
+            .order_by(Commitment.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    )
+    if not commitments:
+        return []
+    # Tot compromís en descompta saldo: sense wallet, l'import no es pot retornar.
+    if wallet is None:
+        raise WalletNotFound(user_id)
+
+    released_cents = sum(commitment.amount_cents for commitment in commitments)
+    wallet.committed_cents -= released_cents
+    wallet.available_cents += released_cents
+    opportunity.committed_cents -= released_cents
+    for commitment in commitments:
+        commitment.retired_at = now
+    db.flush()
+    return commitments
 
 
 def release_funds(
