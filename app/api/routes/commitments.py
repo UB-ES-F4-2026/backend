@@ -216,7 +216,8 @@ def get_my_commitments(
     Cada compromís es llista per separat, amb l'estat i el progrés que
     l'oportunitat té ara. Inclou les aportacions inicials a oportunitats pròpies
     pendents de revisió, que compten al total però no tenen detall públic. Els
-    compromisos retirats ja no hi són.
+    compromisos retirats ja no hi són. Les inversions completades es conserven
+    a la llista, però no sumen al total reservat.
     """
     response.headers["Cache-Control"] = "no-store"
     rows = db.execute(
@@ -236,6 +237,7 @@ def get_my_commitments(
             created_at=commitment.created_at,
             estimated_equity=estimated_equity(opportunity, commitment.amount_cents),
             can_retire=is_retirable(commitment, opportunity, now),
+            completed_at=commitment.completed_at,
             opportunity=CommitmentOpportunityRead(
                 id=opportunity.id,
                 title=opportunity.title,
@@ -251,7 +253,7 @@ def get_my_commitments(
     ]
     return UserCommitmentsRead(
         summary=UserCommitmentsSummaryRead(
-            total_committed_cents=sum(item.amount_cents for item in commitments),
+            total_committed_cents=sum(item.amount_cents for item in commitments if item.completed_at is None),
             commitments_count=len(commitments),
             in_funding_count=sum(
                 item.opportunity.funding_status == FundingStatus.IN_FUNDING

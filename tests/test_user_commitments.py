@@ -191,7 +191,7 @@ class AuthorizationTest(UserCommitmentsTestCase):
 
         self.assertEqual(
             set(item),
-            {"id", "amount_cents", "created_at", "estimated_equity", "can_retire", "opportunity"},
+            {"id", "amount_cents", "created_at", "estimated_equity", "can_retire", "completed_at", "opportunity"},
         )
         self.assertEqual(
             set(item["opportunity"]),

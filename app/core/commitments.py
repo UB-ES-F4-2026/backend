@@ -133,7 +133,7 @@ def ensure_retirable(commitment: Commitment, opportunity: Opportunity, now: date
     if commitment.is_initial:
         raise InitialContributionNotRetirable(commitment.id)
     status = funding_status(opportunity, now)
-    if status != FundingStatus.IN_FUNDING:
+    if commitment.completed_at is not None or status != FundingStatus.IN_FUNDING:
         raise CommitmentNotRetirable(commitment.id, status)
 
 
@@ -240,7 +240,8 @@ def retire_commitments_by_user(
     `lock_opportunity`: bloqueja el wallet i després els compromisos, el mateix
     ordre que `reserve_funds` i `release_funds`. Inclou l'aportació inicial i no
     comprova si l'oportunitat està en finançament: qui la crida decideix si la
-    retirada és vàlida. Els compromisos ja retirats no es tornen a abonar.
+    retirada és vàlida. Els compromisos ja retirats no es tornen a abonar, ni
+    els completats (US07.2), que ja no reserven saldo.
     Retorna els compromisos retirats; cap si l'usuari no en tenia. Si en té
     però no té wallet, llança `WalletNotFound` sense haver modificat res.
     """
@@ -252,6 +253,8 @@ def retire_commitments_by_user(
                 Commitment.user_id == user_id,
                 Commitment.opportunity_id == opportunity.id,
                 Commitment.retired_at.is_(None),
+                # Una inversió completada ja no reserva saldo: no hi ha res a retornar.
+                Commitment.completed_at.is_(None),
             )
             .order_by(Commitment.id)
             .with_for_update()

@@ -278,6 +278,7 @@ class ListTest(PromoterOpportunitiesTestCase):
                 "is_public": True,
                 # En finançament i sense aportacions d'altres inversors: es pot gestionar.
                 "can_manage": True,
+                "can_publish_announcements": True,
             },
         )
 
@@ -356,6 +357,7 @@ class ListTest(PromoterOpportunitiesTestCase):
         self.assertEqual(item["id"], opportunity_id)
         self.assertEqual(item["funding_status"], "rejected")
         self.assertFalse(item["is_public"])
+        self.assertFalse(item["can_publish_announcements"])
 
     def test_a_published_opportunity_without_its_type_data_has_no_public_detail(self):
         user_id, cookie = self.create_user()
@@ -419,6 +421,7 @@ class InvestorsCountTest(PromoterOpportunitiesTestCase):
                 "created_at",
                 "is_public",
                 "can_manage",
+                "can_publish_announcements",
             },
         )
         # Amb inversors externs ja no es pot editar ni cancel·lar.
@@ -524,6 +527,8 @@ class PendingReviewTest(PromoterOpportunitiesTestCase):
         self.assertIsNone(item["date_published"])
         self.assertIsNotNone(item["created_at"])
         self.assertFalse(item["is_public"])
+        # Encara no té inversors a qui informar ni és publicada (US06.3).
+        self.assertFalse(item["can_publish_announcements"])
         self.assertEqual(self.client.get(f"/api/opportunities/{opportunity_id}").status_code, 404)
 
     def test_pending_opportunities_have_their_own_count_and_stay_out_of_the_totals(self):

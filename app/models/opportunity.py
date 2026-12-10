@@ -98,6 +98,10 @@ class Opportunity(Base):
     date_closed: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # La #148 informarà aquesta data dins de la transacció de compleció.
+    acquisition_completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

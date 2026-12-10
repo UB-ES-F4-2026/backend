@@ -30,7 +30,7 @@ DETAIL_KEYS = {
     "description",
     "location",
     "cover_image_url",
-    "images",
+    "images", "saved",
     "target_amount_cents",
     "committed_cents",
     "minimum_contribution_cents",

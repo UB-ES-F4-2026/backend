@@ -16,12 +16,15 @@ from fastapi import (
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse
 from pydantic import ValidationError
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, delete
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import contains_eager, joinedload
 
 from app.api.deps import CurrentUser, DbSession, OptionalCurrentUser
 from app.api.routes.commitments import is_public
 from app.api.routes.promoting_entity import published_projects_count, to_read
+from app.core.announcements import accepts_announcements
 from app.core.commitments import CommitmentError, InsufficientFunds, OpportunityNotFound
 from app.core.funding import FundingStatus, funding_status
 from app.core import media
@@ -33,6 +36,7 @@ from app.core.media import (
     stage_images,
 )
 from app.core.name_search import search_by_title
+from app.core.saved_opportunities import can_save_opportunity
 from app.core.opportunity_creation import create_pending_opportunity
 from app.core.opportunity_editing import (
     EditResult,
@@ -49,6 +53,7 @@ from app.core.opportunity_editing import (
     promoter_contribution,
     split_location,
 )
+from app.models.saved_opportunity import SavedOpportunity
 from app.models.commitment import Commitment
 from app.models.opportunity import Opportunity, OpportunityStatus, OpportunityType
 from app.models.opportunity_image import OpportunityImage
@@ -317,13 +322,17 @@ def get_opportunity_image(
         OpportunityStatus.CLOSED,
     }
     is_owner = current_user is not None and current_user.id == opportunity.user_id
-    if not is_public and not is_owner:
+    is_moderator = current_user is not None and current_user.is_moderator
+    if not is_public and not is_owner and not is_moderator:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found")
 
     image_path = media.MEDIA_ROOT / image.storage_key
     if not image_path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found")
-    return FileResponse(image_path, media_type=image.content_type)
+    return FileResponse(
+        image_path, media_type=image.content_type,
+        headers={"Cache-Control": "no-store"} if not is_public else None,
+    )
 
 
 def available_opportunity_filter():
@@ -338,12 +347,27 @@ def available_opportunity_filter():
 @router.get("", response_model=list[OpportunityRead])
 def get_opportunities(
     db: DbSession,
+    current_user: OptionalCurrentUser,
+    response: Response,
     name: Annotated[str | None, Query(max_length=255)] = None,
+    saved_only: bool = False,
     opportunity_type: Annotated[
         OpportunityType | None, Query(alias="type")
     ] = None,
-) -> list[Opportunity]:
-    filters = [available_opportunity_filter()]
+) -> list[OpportunityRead]:
+    response.headers["Cache-Control"] = "no-store"
+    if saved_only and current_user is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or missing session")
+    if saved_only:
+        filters = [
+            Opportunity.status.in_([OpportunityStatus.PUBLISHED, OpportunityStatus.CLOSED]),
+            select(SavedOpportunity.user_id).where(
+                SavedOpportunity.user_id == current_user.id,
+                SavedOpportunity.opportunity_id == Opportunity.id,
+            ).exists(),
+        ]
+    else:
+        filters = [available_opportunity_filter()]
     if opportunity_type is not None:
         filters.append(Opportunity.type == opportunity_type)
 
@@ -353,14 +377,19 @@ def get_opportunities(
         .order_by(Opportunity.created_at.desc())
     ).all()
 
-    if name is None or not name.strip():
-        return list(opportunities)
-
-    return search_by_title(
-        query=name,
-        items=opportunities,
-        title=lambda opportunity: opportunity.title,
-    )
+    if name is not None and name.strip():
+        opportunities = search_by_title(
+            query=name, items=opportunities, title=lambda opportunity: opportunity.title,
+        )
+    saved_ids = set(db.scalars(
+        select(SavedOpportunity.opportunity_id).where(
+            SavedOpportunity.user_id == current_user.id,
+            SavedOpportunity.opportunity_id.in_([item.id for item in opportunities]),
+        )
+    )) if current_user is not None and opportunities else set()
+    return [OpportunityRead.model_validate(item).model_copy(
+        update={"saved": item.id in saved_ids}
+    ) for item in opportunities]
 
 
 @router.get(
@@ -368,8 +397,27 @@ def get_opportunities(
     response_model=RealEstateOpportunityDetailRead | BusinessOpportunityDetailRead,
 )
 def get_opportunity(
-    opportunity_id: int, db: DbSession
+    opportunity_id: int, db: DbSession, current_user: OptionalCurrentUser, response: Response
 ) -> RealEstateOpportunityDetailRead | BusinessOpportunityDetailRead:
+    response.headers["Cache-Control"] = "no-store"
+    saved = current_user is not None and db.get(
+        SavedOpportunity, (current_user.id, opportunity_id)
+    ) is not None
+    return read_opportunity_detail(opportunity_id, db, saved=saved)
+
+
+def read_opportunity_detail(
+    opportunity_id: int, db: DbSession, *, include_non_public: bool = False,
+    saved: bool = False,
+) -> RealEstateOpportunityDetailRead | BusinessOpportunityDetailRead:
+    """Mateixa fitxa per al catàleg i la consulta restringida de moderació.
+
+    Només la ruta protegida amb CurrentModerator habilita include_non_public;
+    aquest argument no forma part de cap paràmetre HTTP.
+    """
+    visibility = [] if include_non_public else [
+        Opportunity.status.in_([OpportunityStatus.PUBLISHED, OpportunityStatus.CLOSED])
+    ]
     row = db.execute(
         select(Opportunity, published_projects_count)
         .join(Opportunity.real_estate)
@@ -380,13 +428,14 @@ def get_opportunity(
         .where(
             Opportunity.id == opportunity_id,
             Opportunity.type == OpportunityType.REAL_ESTATE,
-            Opportunity.status.in_([OpportunityStatus.PUBLISHED, OpportunityStatus.CLOSED]),
+            *visibility,
         )
     ).one_or_none()
     if row is not None:
         opportunity, count = row
         return RealEstateOpportunityDetailRead(
             id=opportunity.id,
+            saved=saved,
             type=opportunity.type,
             status=opportunity.status,
             title=opportunity.title,
@@ -410,9 +459,7 @@ def get_opportunity(
         select(Opportunity.id).where(
             Opportunity.id == opportunity_id,
             Opportunity.type == OpportunityType.EQUITY,
-            Opportunity.status.in_(
-                [OpportunityStatus.PUBLISHED, OpportunityStatus.CLOSED]
-            ),
+            *visibility,
         )
     )
     if equity_opportunity_id is None:
@@ -432,9 +479,7 @@ def get_opportunity(
         .where(
             Opportunity.id == opportunity_id,
             Opportunity.type == OpportunityType.EQUITY,
-            Opportunity.status.in_(
-                [OpportunityStatus.PUBLISHED, OpportunityStatus.CLOSED]
-            ),
+            *visibility,
         )
     ).one_or_none()
     if row is None:
@@ -457,6 +502,7 @@ def get_opportunity(
     ) * Decimal(100)
     return BusinessOpportunityDetailRead(
         id=opportunity.id,
+        saved=saved,
         type=opportunity.type,
         status=opportunity.status,
         title=opportunity.title,
@@ -533,6 +579,7 @@ def get_my_opportunities(
             can_manage=is_manageable(
                 opportunity, has_external_commitments=has_external, now=now
             ),
+            can_publish_announcements=accepts_announcements(opportunity),
         )
         for opportunity, count, has_external in rows
     ]
@@ -568,3 +615,37 @@ def get_my_opportunity(
     if opportunity is None or opportunity.user_id != current_user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, OPPORTUNITY_NOT_FOUND)
     return to_edit_read(db, opportunity)
+
+
+@router.put("/{opportunity_id}/saved", status_code=status.HTTP_204_NO_CONTENT)
+def save_opportunity(opportunity_id: int, current_user: CurrentUser, db: DbSession) -> Response:
+    """Guarda una oportunitat publicada sense duplicar-la, també amb peticions simultànies."""
+    opportunity = db.scalar(select(Opportunity).where(
+        Opportunity.id == opportunity_id,
+    ).with_for_update())
+    if opportunity is None or not can_save_opportunity(opportunity.status):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Opportunity not available")
+    try:
+        db.execute(insert(SavedOpportunity).values(
+            user_id=current_user.id, opportunity_id=opportunity_id,
+        ).on_conflict_do_nothing())
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "Opportunity could not be saved") from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete("/{opportunity_id}/saved", status_code=status.HTTP_204_NO_CONTENT)
+def unsave_opportunity(opportunity_id: int, current_user: CurrentUser, db: DbSession) -> Response:
+    """Elimina només la relació del compte autenticat; repetir-ho no té efectes."""
+    try:
+        db.execute(delete(SavedOpportunity).where(
+            SavedOpportunity.user_id == current_user.id,
+            SavedOpportunity.opportunity_id == opportunity_id,
+        ))
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "Opportunity could not be removed") from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

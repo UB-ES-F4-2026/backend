@@ -3,9 +3,9 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, computed_field, field_validator, model_validator
 
-from app.core.funding import FundingStatus
+from app.core.funding import FundingStatus, funding_status
 from app.models.opportunity import OpportunityStatus, OpportunityType
 from app.models.business_opportunity import BusinessPhase, BusinessSector
 from app.models.real_estate_opportunity import AssetType, IntendedUse, RealEstatePurpose
@@ -32,11 +32,13 @@ class OpportunityRead(BaseModel):
 
     id: int
     user_id: int | None
+    status: OpportunityStatus
     type: OpportunityType
     title: str
     description: str
     location: str
     cover_image_url: str | None
+    saved: bool = False
     images: list[OpportunityImageRead] = Field(default_factory=list)
     target_amount_cents: int
     committed_cents: int
@@ -45,6 +47,12 @@ class OpportunityRead(BaseModel):
     date_closed: datetime | None
     created_at: datetime
     updated_at: datetime
+
+    @computed_field
+    @property
+    def funding_status(self) -> FundingStatus:
+        """Estat vigent, amb la mateixa prioritat que la cartera i els compromisos."""
+        return funding_status(self, datetime.now(UTC))
 
     @model_validator(mode="after")
     def set_cover_image_from_gallery(self) -> "OpportunityRead":
@@ -261,12 +269,13 @@ class RealEstateOpportunityDetailRead(BaseModel):
     description: str
     location: str
     cover_image_url: str | None
+    saved: bool = False
     images: list[OpportunityImageRead] = Field(default_factory=list)
     target_amount_cents: int
     committed_cents: int
     minimum_contribution_cents: int | None
     deadline: datetime
-    date_published: datetime
+    date_published: datetime | None
     promoter: PromotingEntityRead
     real_estate: RealEstateOpportunityRead
     # Referencia temporal para que el frontend no dependa del reloj local.
@@ -297,11 +306,12 @@ class BusinessOpportunityDetailRead(BaseModel):
     description: str
     location: str
     cover_image_url: str | None
+    saved: bool = False
     images: list[OpportunityImageRead] = Field(default_factory=list)
     target_amount_cents: int
     committed_cents: int
     minimum_contribution_cents: int | None
-    date_published: datetime
+    date_published: datetime | None
     deadline: datetime
     promoter: PromotingEntityRead
     business: BusinessOpportunityRead
@@ -335,6 +345,8 @@ class PromoterOpportunityRead(BaseModel):
     # Si l'entitat encara la pot editar o cancel·lar: pendent de revisió o en
     # finançament, i sense cap aportació d'un altre inversor.
     can_manage: bool
+    # Si l'entitat hi pot publicar novetats: mentre és publicada (US06.3).
+    can_publish_announcements: bool
 
 
 class OpportunityLocationRead(BaseModel):
