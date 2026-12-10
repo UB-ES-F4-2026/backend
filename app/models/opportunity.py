@@ -34,6 +34,8 @@ class OpportunityStatus(str, Enum):
     PUBLISHED = "published"
     REJECTED = "rejected"
     CLOSED = "closed"
+    # L'entitat l'ha cancel·lada abans de rebre fons d'altres inversors (US06.2).
+    CANCELLED = "cancelled"
 
 
 class Opportunity(Base):

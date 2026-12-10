@@ -878,6 +878,9 @@ E2E_EXPECTED_WALLETS = {
     PORTFOLIO_PROMOTER_EMAIL: (300_000, 500_000),
     FLOWS_PROMOTER_EMAIL: (0, 100_000),
 }
+# Oportunidades de «Mis oportunidades» que la entidad aún puede editar o cancelar:
+# en financiación o pendientes de revisión, y sin aportaciones de otros inversores.
+E2E_EXPECTED_MANAGEABLE = {"Parcela Rústica Cadí", "Coworking Pendiente de Revisión"}
 E2E_EXPECTED_PORTFOLIO_SUMMARY = {
     "committed_cents": 26_175_000,
     "published_count": 6,
@@ -1501,6 +1504,18 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
 
     portfolio = get("/api/me/opportunities", PORTFOLIO_PROMOTER_EMAIL)
     expect("Resumen de «Mis oportunidades»", portfolio["summary"], E2E_EXPECTED_PORTFOLIO_SUMMARY)
+    expect(
+        "Oportunidades gestionables de «Mis oportunidades»",
+        {item["title"] for item in portfolio["opportunities"] if item["can_manage"]},
+        E2E_EXPECTED_MANAGEABLE,
+    )
+    pending_id = block["opportunity_ids"]["Coworking Pendiente de Revisión"]
+    pending = get(f"/api/me/opportunities/{pending_id}", PORTFOLIO_PROMOTER_EMAIL)
+    expect(
+        "Datos de edición de «Coworking Pendiente de Revisión»",
+        (pending["status"], pending["initial_contribution_cents"], pending["can_manage"]),
+        ("draft", 500_000, True),
+    )
     investments = get("/api/me/commitments", INVESTOR_EMAIL)
     expect("Resumen de «Mis inversiones»", investments["summary"], E2E_EXPECTED_INVESTMENTS_SUMMARY)
     for email, retirable in E2E_EXPECTED_RETIRABLE_COUNT.items():

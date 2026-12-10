@@ -210,7 +210,7 @@ class RealEstateOpportunitiesTest(unittest.TestCase):
             labels = connection.scalars(text(
                 "SELECT unnest(enum_range(NULL::opportunity_status))::text"
             )).all()
-        self.assertEqual(labels, ["draft", "published", "rejected", "closed"])
+        self.assertEqual(labels, ["draft", "published", "rejected", "closed", "cancelled"])
 
     def test_valid_status_combinations(self):
         now = datetime.now(UTC)

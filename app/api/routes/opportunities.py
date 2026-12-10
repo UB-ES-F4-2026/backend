@@ -1,4 +1,4 @@
-"""Read investment opportunities."""
+"""Crear, consultar, editar i cancel·lar oportunitats d'inversió."""
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated
@@ -25,18 +25,34 @@ from app.api.deps import CurrentUser, DbSession, OptionalCurrentUser
 from app.api.routes.commitments import is_public
 from app.api.routes.promoting_entity import published_projects_count, to_read
 from app.core.announcements import accepts_announcements
-from app.core.commitments import CommitmentError, InsufficientFunds
+from app.core.commitments import CommitmentError, InsufficientFunds, OpportunityNotFound
 from app.core.funding import FundingStatus, funding_status
 from app.core import media
 from app.core.media import (
     InvalidImage,
     delete_staged_images,
+    delete_storage_keys,
     delete_stored_images,
     stage_images,
 )
 from app.core.name_search import search_by_title
 from app.core.saved_opportunities import can_save_opportunity
 from app.core.opportunity_creation import create_pending_opportunity
+from app.core.opportunity_editing import (
+    EditResult,
+    NoImagesLeft,
+    NothingToUpdate,
+    OpportunityNotManageable,
+    TargetBelowCommitted,
+    UnknownImages,
+    cancel_opportunity,
+    edit_opportunity,
+    external_commitments_exist,
+    has_external_commitments,
+    is_manageable,
+    promoter_contribution,
+    split_location,
+)
 from app.models.saved_opportunity import SavedOpportunity
 from app.models.commitment import Commitment
 from app.models.opportunity import Opportunity, OpportunityStatus, OpportunityType
@@ -44,10 +60,15 @@ from app.models.opportunity_image import OpportunityImage
 from app.models.promoting_entity import PromotingEntity
 from app.schemas.opportunity import (
     BusinessOpportunityDetailRead,
+    BusinessOpportunityEditRead,
     BusinessOpportunityRead,
     OpportunityCreate,
+    OpportunityImageRead,
+    OpportunityLocationRead,
+    OpportunityUpdate,
     PromoterOpportunitiesRead,
     PromoterOpportunitiesSummaryRead,
+    PromoterOpportunityEditRead,
     PromoterOpportunityRead,
     RealEstateOpportunityDetailRead,
     OpportunityRead,
@@ -59,6 +80,9 @@ router = APIRouter(prefix="/api/opportunities", tags=["opportunities"])
 me_router = APIRouter(prefix="/api/me/opportunities", tags=["opportunities"])
 
 PROMOTER_REQUIRED = "A promoting entity is required"
+OPPORTUNITY_NOT_FOUND = "Opportunity not found"
+NOT_MANAGEABLE = "Opportunity can no longer be modified"
+INSUFFICIENT_BALANCE = "Insufficient available balance"
 
 # Usuaris diferents amb algun compromís vigent a l'oportunitat, inclosa
 # l'aportació inicial de l'entitat promotora; els retirats no compten.
@@ -130,6 +154,150 @@ async def create_opportunity(
         raise
     db.refresh(opportunity)
     return opportunity
+
+
+def ensure_promoter(db: DbSession, user_id: int) -> None:
+    if db.get(PromotingEntity, user_id) is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, PROMOTER_REQUIRED)
+
+
+def to_edit_read(db: DbSession, opportunity: Opportunity) -> PromoterOpportunityEditRead:
+    """Dades actuals per al formulari d'edició, dins la transacció de qui la crida."""
+    now = datetime.now(UTC)
+    contribution = db.scalar(
+        select(promoter_contribution).where(Opportunity.id == opportunity.id)
+    )
+    return PromoterOpportunityEditRead(
+        id=opportunity.id,
+        type=opportunity.type,
+        status=opportunity.status,
+        funding_status=funding_status(opportunity, now),
+        title=opportunity.title,
+        description=opportunity.description,
+        location=OpportunityLocationRead(**split_location(opportunity.location)),
+        target_amount_cents=opportunity.target_amount_cents,
+        committed_cents=opportunity.committed_cents,
+        minimum_contribution_cents=opportunity.minimum_contribution_cents,
+        deadline=opportunity.deadline,
+        initial_contribution_cents=contribution or None,
+        real_estate=None
+        if opportunity.real_estate is None
+        else RealEstateOpportunityRead.model_validate(opportunity.real_estate),
+        business=None
+        if opportunity.business is None
+        else BusinessOpportunityEditRead.model_validate(opportunity.business),
+        images=[
+            OpportunityImageRead.model_validate(image)
+            for image in sorted(opportunity.images, key=lambda image: image.position)
+        ],
+        date_published=opportunity.date_published,
+        can_manage=is_manageable(
+            opportunity,
+            has_external_commitments=has_external_commitments(db, opportunity),
+            now=now,
+        ),
+    )
+
+
+@router.patch("/{opportunity_id}", response_model=PromoterOpportunityEditRead)
+async def update_opportunity(
+    opportunity_id: int,
+    current_user: CurrentUser,
+    db: DbSession,
+    response: Response,
+    metadata: str = Form(),
+    images: list[UploadFile] = File(default=[]),
+) -> PromoterOpportunityEditRead:
+    """Edita una oportunitat pròpia mentre cap altre inversor hi ha compromès saldo (US06.2).
+
+    Multipart, com la creació: `metadata` és un `OpportunityUpdate` en JSON amb
+    només els camps que canvien, i `images` les imatges noves, que s'afegeixen
+    al final de la galeria. Falla tan aviat com pot i sense canvis parcials: la
+    forma del cos, l'entitat promotora i les imatges noves es comproven abans de
+    bloquejar l'oportunitat; la propietat, si encara és gestionable i la
+    coherència de l'estat resultant, abans de la primera escriptura. L'estat no
+    canvia: una oportunitat publicada continua publicada.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        update = OpportunityUpdate.model_validate_json(metadata)
+    except ValidationError as exception:
+        raise RequestValidationError(exception.errors()) from exception
+    ensure_promoter(db, current_user.id)
+    try:
+        staged_images = await stage_images(images, required=False)
+    except InvalidImage as exception:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exception)) from None
+
+    result: EditResult | None = None
+    try:
+        result = edit_opportunity(
+            db,
+            user_id=current_user.id,
+            opportunity_id=opportunity_id,
+            update=update,
+            staged_images=staged_images,
+        )
+        read = to_edit_read(db, result.opportunity)
+        db.commit()
+    except Exception as exception:
+        db.rollback()
+        delete_staged_images(staged_images)
+        if result is not None:
+            delete_stored_images(result.stored_images)
+        raise edit_http_error(exception) from None
+    # Els fitxers esborrats només desapareixen un cop la base de dades ho ha confirmat.
+    delete_storage_keys(result.removed_storage_keys)
+    return read
+
+
+def edit_http_error(exception: Exception) -> Exception:
+    """Resposta HTTP d'un error previst de l'edició; la resta es propaga tal qual."""
+    if isinstance(exception, OpportunityNotFound):
+        return HTTPException(status.HTTP_404_NOT_FOUND, OPPORTUNITY_NOT_FOUND)
+    if isinstance(exception, OpportunityNotManageable):
+        return HTTPException(status.HTTP_409_CONFLICT, NOT_MANAGEABLE)
+    if isinstance(exception, InsufficientFunds):
+        return HTTPException(status.HTTP_409_CONFLICT, INSUFFICIENT_BALANCE)
+    if isinstance(exception, ValidationError):
+        # L'estat resultant no compleix les regles de la creació.
+        return RequestValidationError(exception.errors())
+    if isinstance(
+        exception, (TargetBelowCommitted, UnknownImages, NoImagesLeft, NothingToUpdate)
+    ):
+        return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exception))
+    return exception
+
+
+@router.post("/{opportunity_id}/cancel", response_model=PromoterOpportunityEditRead)
+def cancel_own_opportunity(
+    opportunity_id: int,
+    current_user: CurrentUser,
+    db: DbSession,
+    response: Response,
+) -> PromoterOpportunityEditRead:
+    """Cancel·la una oportunitat pròpia i retorna a l'entitat els seus imports (US06.2).
+
+    Sota les mateixes condicions que l'edició: pendent de revisió o en
+    finançament i sense compromisos vigents d'altres inversors. En una sola
+    transacció, l'oportunitat passa a cancel·lada (deixa de ser pública i
+    d'admetre aportacions) i els compromisos vigents de l'entitat tornen al seu
+    saldo disponible. Una oportunitat ja cancel·lada no es pot tornar a
+    cancel·lar (409): els imports no s'abonen dues vegades. Retorna les dades
+    de l'oportunitat cancel·lada.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    ensure_promoter(db, current_user.id)
+    try:
+        opportunity = cancel_opportunity(
+            db, user_id=current_user.id, opportunity_id=opportunity_id
+        )
+        read = to_edit_read(db, opportunity)
+        db.commit()
+    except Exception as exception:
+        db.rollback()
+        raise edit_http_error(exception) from None
+    return read
 
 
 @router.get("/{opportunity_id}/images/{image_id}")
@@ -367,19 +535,19 @@ def get_my_opportunities(
     """Oportunitats de l'entitat promotora de l'usuari autenticat.
 
     Llista les publicades, també les finançades, vençudes o tancades, i les
-    pendents de revisió; les rebutjades que no s'han arribat a publicar no hi
-    surten. «Publicada» vol dir amb data de publicació, el mateix criteri que
+    pendents de revisió; les rebutjades que no s'han arribat a publicar i les
+    cancel·lades no hi surten. «Publicada» vol dir amb data de publicació, el mateix criteri que
     `published_projects_count` al perfil de l'entitat. Les pendents de revisió
     es llisten però no compten al capital compromès ni com a publicades.
     """
     response.headers["Cache-Control"] = "no-store"
-    if db.get(PromotingEntity, current_user.id) is None:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, PROMOTER_REQUIRED)
+    ensure_promoter(db, current_user.id)
 
     rows = db.execute(
-        select(Opportunity, investors_count)
+        select(Opportunity, investors_count, external_commitments_exist)
         .where(
             Opportunity.user_id == current_user.id,
+            Opportunity.status != OpportunityStatus.CANCELLED,
             or_(
                 Opportunity.date_published.is_not(None),
                 Opportunity.status == OpportunityStatus.DRAFT,
@@ -408,9 +576,12 @@ def get_my_opportunities(
             date_published=opportunity.date_published,
             created_at=opportunity.created_at,
             is_public=is_public(opportunity),
+            can_manage=is_manageable(
+                opportunity, has_external_commitments=has_external, now=now
+            ),
             can_publish_announcements=accepts_announcements(opportunity),
         )
-        for opportunity, count in rows
+        for opportunity, count, has_external in rows
     ]
     published = [item for item in opportunities if item.date_published is not None]
     return PromoterOpportunitiesRead(
@@ -424,6 +595,26 @@ def get_my_opportunities(
         ),
         opportunities=opportunities,
     )
+
+
+@me_router.get("/{opportunity_id}", response_model=PromoterOpportunityEditRead)
+def get_my_opportunity(
+    opportunity_id: int,
+    current_user: CurrentUser,
+    db: DbSession,
+    response: Response,
+) -> PromoterOpportunityEditRead:
+    """Dades actuals d'una oportunitat pròpia per omplir el formulari d'edició.
+
+    Inclou les pendents de revisió, que no tenen detall públic. La d'una altra
+    entitat no existeix per a qui consulta.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    ensure_promoter(db, current_user.id)
+    opportunity = db.get(Opportunity, opportunity_id)
+    if opportunity is None or opportunity.user_id != current_user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, OPPORTUNITY_NOT_FOUND)
+    return to_edit_read(db, opportunity)
 
 
 @router.put("/{opportunity_id}/saved", status_code=status.HTTP_204_NO_CONTENT)

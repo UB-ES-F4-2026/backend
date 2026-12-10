@@ -12,6 +12,7 @@ from app.models.opportunity import Opportunity, OpportunityStatus
 class FundingStatus(str, Enum):
     PENDING_REVIEW = "pending_review"
     REJECTED = "rejected"
+    CANCELLED = "cancelled"
     CLOSED = "closed"
     FUNDED = "funded"
     EXPIRED = "expired"
@@ -23,9 +24,10 @@ def funding_status(opportunity: Opportunity, now: datetime) -> FundingStatus:
 
     L'ordre de les comprovacions és la prioritat entre estats:
 
-    1. Un esborrany està pendent de revisió i una rebutjada és rebutjada,
-       tinguin el capital i el termini que tinguin: no han estat mai en
-       finançament.
+    1. Un esborrany està pendent de revisió, una rebutjada és rebutjada i una
+       cancel·lada és cancel·lada, tinguin el capital i el termini que
+       tinguin: les dues primeres no han estat mai en finançament i la
+       cancel·lada ja no ho està.
     2. Un tancament anticipat preval sobre l'objectiu i el termini.
     3. Assolir l'objectiu preval sobre el termini: una oportunitat finançada
        ho continua sent quan passa la data límit. El termini només compta
@@ -35,6 +37,8 @@ def funding_status(opportunity: Opportunity, now: datetime) -> FundingStatus:
         return FundingStatus.PENDING_REVIEW
     if opportunity.status == OpportunityStatus.REJECTED:
         return FundingStatus.REJECTED
+    if opportunity.status == OpportunityStatus.CANCELLED:
+        return FundingStatus.CANCELLED
     if opportunity.status == OpportunityStatus.CLOSED or opportunity.date_closed is not None:
         return FundingStatus.CLOSED
     if opportunity.committed_cents >= opportunity.target_amount_cents:
