@@ -9,6 +9,7 @@ Escrita a mà: autogenerate no detecta valors nous d'un enum natiu.
 from typing import Sequence, Union
 
 from alembic import op
+import sqlalchemy as sa
 
 
 revision: str = '8e4167891efa'
@@ -32,6 +33,13 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if op.get_bind().scalar(
+        sa.text("SELECT 1 FROM opportunities WHERE status = 'cancelled' LIMIT 1")
+    ) is not None:
+        raise RuntimeError(
+            "No es pot fer downgrade: Encara hi ha oportunitats amb estat 'cancelled'."
+        )
+        
     # Una cancel·lada no té equivalent anterior; com que ja no és pública ni
     # admet inversions, la més propera és una de rebutjada.
     op.execute("UPDATE opportunities SET status = 'rejected' WHERE status = 'cancelled'")
