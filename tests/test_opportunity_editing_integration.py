@@ -50,6 +50,9 @@ EDIT_FIELDS = {
     "images",
     "date_published",
     "can_manage",
+    "investors_count",
+    "acquisition_completed_at",
+    "can_distribute",
 }
 JPEG_IMAGE = ("photo.jpg", b"\xff\xd8\xff\xe0image", "image/jpeg")
 

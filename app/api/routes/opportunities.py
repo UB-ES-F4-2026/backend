@@ -26,6 +26,7 @@ from app.api.routes.commitments import is_public
 from app.api.routes.promoting_entity import published_projects_count, to_read
 from app.core.announcements import accepts_announcements
 from app.core.commitments import CommitmentError, InsufficientFunds, OpportunityNotFound
+from app.core.distributions import accepts_distributions
 from app.core.funding import FundingStatus, funding_status
 from app.core import media
 from app.core.media import (
@@ -196,6 +197,11 @@ def to_edit_read(db: DbSession, opportunity: Opportunity) -> PromoterOpportunity
             has_external_commitments=has_external_commitments(db, opportunity),
             now=now,
         ),
+        investors_count=db.scalar(
+            select(investors_count).where(Opportunity.id == opportunity.id)
+        ),
+        acquisition_completed_at=opportunity.acquisition_completed_at,
+        can_distribute=accepts_distributions(opportunity),
     )
 
 
@@ -580,6 +586,8 @@ def get_my_opportunities(
                 opportunity, has_external_commitments=has_external, now=now
             ),
             can_publish_announcements=accepts_announcements(opportunity),
+            acquisition_completed_at=opportunity.acquisition_completed_at,
+            can_distribute=accepts_distributions(opportunity),
         )
         for opportunity, count, has_external in rows
     ]
