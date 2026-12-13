@@ -258,4 +258,3 @@ Sense sessió o caducada, `401` amb `detail: Invalid or missing session`.
 
 **Ordre de publicació:** el frontend anterior a la #166 només llegeix `commitments`
 i deixaria de mostrar les inversions completades. S'han de publicar alhora.
-
