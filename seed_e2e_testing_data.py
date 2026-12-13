@@ -1524,7 +1524,7 @@ def prepare_e2e_distribution_sets(client: httpx.Client, backend_url: str, block:
             item.update(owner=owner, title=title, target_amount_cents=100_000,
                         minimum_contribution_cents=5_000, initial_contribution_cents=20_000,
                         published_days_ago=1)
-            ids[title] = create_e2e_opportunity(client, backend_url, block["sessions"][owner], item)
+            ids[title] = create_e2e_opportunity(client, backend_url, block["sessions"][owner], item, number)
             run_e2e_sql([(E2E_PUBLISH_SQL, dict(owner=owner, title=title, type="real_estate",
                                                 published_at=datetime.now(UTC)))])
             response = client.post(f"{backend_url}/api/opportunities/{ids[title]}/commitments",
