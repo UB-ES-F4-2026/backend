@@ -896,6 +896,8 @@ E2E_EXPECTED_INVESTMENTS_SUMMARY = {
     "total_committed_cents": 195_000,
     "commitments_count": 5,
     "in_funding_count": 3,
+    "total_invested_cents": 0,
+    "total_received_cents": 0,
 }
 # Compromisos retirables en «Mis inversiones»: los de oportunidades en financiación,
 # salvo la aportación inicial de la entidad promotora, que nunca se puede retirar.
@@ -1420,6 +1422,9 @@ def commit_e2e_funds(client: httpx.Client, backend_url: str, block: dict) -> Non
     print("✅ Estados finales E2E aplicados (vencida, cerrada y rechazada)")
 
 
+E2E_COMPLETED_CONTRIBUTIONS = {"real_estate": (50_000, 30_000), "equity": (80_000,)}
+
+
 def complete_e2e_acquisitions(client: httpx.Client, backend_url: str, block: dict) -> None:
     """Exemples independents: confirma una operació externa per a cada tipus."""
     accounts = [
@@ -1436,7 +1441,9 @@ def complete_e2e_acquisitions(client: httpx.Client, backend_url: str, block: dic
                       reference=account["email"].split("@")[0].replace(".", "_"))
     owner, investor = (account["email"] for account in accounts)
     completed_ids = []
-    for kind in ("real_estate", "equity"):
+    # La inversora hi aporta 800 €: en dues parts a la immobiliària, que «Mis inversiones»
+    # ha d'agrupar en una sola inversió (US08.3), i en una a l'empresa.
+    for kind, contributions in E2E_COMPLETED_CONTRIBUTIONS.items():
         # Es reutilitzen metadades vàlides; són oportunitats noves de comptes propis.
         template = next(item for item in e2e_opportunities if item["type"] == kind)
         item = {key: value for key, value in template.items() if key != "final_state"}
@@ -1446,15 +1453,17 @@ def complete_e2e_acquisitions(client: httpx.Client, backend_url: str, block: dic
         oid = create_e2e_opportunity(client, backend_url, block["sessions"][owner], item, 3)
         run_e2e_sql([(E2E_PUBLISH_SQL, dict(owner=owner, title=item["title"], type=kind,
                                          published_at=datetime.now(UTC)))])
-        response = client.post(f"{backend_url}/api/opportunities/{oid}/commitments",
-            json={"amount_cents":80_000}, headers=block["sessions"][investor])
-        fail_unless(response, 201, "Finançar adquisició E2E")
+        for amount_cents in contributions:
+            response = client.post(f"{backend_url}/api/opportunities/{oid}/commitments",
+                json={"amount_cents": amount_cents}, headers=block["sessions"][investor])
+            fail_unless(response, 201, "Finançar adquisició E2E")
         path = f"{backend_url}/api/moderation/acquisitions/{oid}/complete"
         response = client.post(path, json={"external_operation_confirmed":True},
                                headers=block["sessions"][MODERATOR_EMAIL])
         fail_unless(response, 200, "Confirmar operació externa E2E")
-        if response.json()["completed_commitments_count"] != 2:
-            raise RuntimeError("❌ No s'han completat les dues inversions E2E")
+        # Les de la inversora i l'aportació inicial de l'entitat.
+        if response.json()["completed_commitments_count"] != len(contributions) + 1:
+            raise RuntimeError("❌ No s'han completat totes les inversions E2E")
         duplicate = client.post(path, json={"external_operation_confirmed":True},
                                 headers=block["sessions"][MODERATOR_EMAIL])
         fail_unless(duplicate, 409, "Evitar compleció E2E duplicada")
@@ -1744,15 +1753,31 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
         item["id"] for item in acquisitions), set())
     expect("Completades excloses del panell", completed_ids.intersection(
         item["opportunity_id"] for item in panel["activities"]), set())
-    for email, expected_available in ((completed["owner"], 53_334), (completed["investor"], 146_666)):
+    real_estate_id, equity_id = completed["ids"]
+    owner_shares = [own_share for _, own_share in reversed(E2E_DISTRIBUTIONS)]
+    investor_shares = [total - own_share for total, own_share in reversed(E2E_DISTRIBUTIONS)]
+    for email, expected_available, contributions, shares in (
+        (completed["owner"], 53_334, {"real_estate": (20_000,), "equity": (20_000,)}, owner_shares),
+        (completed["investor"], 146_666, E2E_COMPLETED_CONTRIBUTIONS, investor_shares),
+    ):
         wallet = get("/api/me/wallet", email)
         expect("Saldo després de completar i repartir", (wallet["available_cents"], wallet["committed_cents"]),
                (expected_available, 0))
         history = get("/api/me/commitments", email)
         expect("Reserves consumides", history["summary"]["total_committed_cents"], 0)
-        expect("Inversions completades conservades", len(history["commitments"]), 2)
-        expect("Marcadors de compleció persistents", all(
-            row["completed_at"] and not row["can_retire"] for row in history["commitments"]), True)
+        expect("Sense compromisos reservats", history["commitments"], [])
+        # US08.3: una inversió per oportunitat, la completada més tard primer, amb els
+        # imports rebuts del més recent al més antic; l'empresa encara no n'ha fet cap.
+        expect("Inversions completades agrupades", [
+            (item["opportunity"]["id"],
+             [row["amount_cents"] for row in item["contributions"]],
+             [row["amount_cents"] for row in item["distributions"]])
+            for item in history["investments"]
+        ], [(equity_id, list(reversed(contributions["equity"])), []),
+            (real_estate_id, list(reversed(contributions["real_estate"])), shares)])
+        expect("Total invertit i rebut", (
+            history["summary"]["total_invested_cents"], history["summary"]["total_received_cents"],
+        ), (sum(map(sum, contributions.values())), sum(shares)))
     # Un avís per repartiment per a la inversora, amb la seva part; cap per a qui reparteix.
     received = get("/api/me/notifications", completed["investor"])
     expect("Avisos de repartiment de la inversora", [

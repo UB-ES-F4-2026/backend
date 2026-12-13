@@ -31,9 +31,10 @@ from app.models.real_estate_opportunity import (
 from app.models.session import UserSession
 from app.models.user import User
 from app.models.wallet import Wallet
+from tests.integration_support import NO_INVESTMENTS
 
 URL = "/api/me/commitments"
-EMPTY_SUMMARY = {"total_committed_cents": 0, "commitments_count": 0, "in_funding_count": 0}
+EMPTY_SUMMARY = {"total_committed_cents": 0, "commitments_count": 0, "in_funding_count": 0, **NO_INVESTMENTS}
 
 
 class UserCommitmentsTestCase(unittest.TestCase):
@@ -191,7 +192,7 @@ class AuthorizationTest(UserCommitmentsTestCase):
 
         self.assertEqual(
             set(item),
-            {"id", "amount_cents", "created_at", "estimated_equity", "can_retire", "completed_at", "opportunity"},
+            {"id", "amount_cents", "created_at", "estimated_equity", "can_retire", "opportunity"},
         )
         self.assertEqual(
             set(item["opportunity"]),
@@ -217,7 +218,7 @@ class EmptyStateTest(UserCommitmentsTestCase):
     def test_a_user_without_commitments_gets_an_empty_list_and_zero_totals(self):
         _, cookie = self.create_user(500_00)
 
-        self.assertEqual(self.get_ok(cookie), {"summary": EMPTY_SUMMARY, "commitments": []})
+        self.assertEqual(self.get_ok(cookie), {"summary": EMPTY_SUMMARY, "commitments": [], "investments": []})
 
     def test_a_user_without_wallet_gets_the_empty_state_too(self):
         with self.Session() as db:
@@ -230,7 +231,7 @@ class EmptyStateTest(UserCommitmentsTestCase):
 
         body = self.get_ok(f"{SESSION_COOKIE}={token}")
 
-        self.assertEqual(body, {"summary": EMPTY_SUMMARY, "commitments": []})
+        self.assertEqual(body, {"summary": EMPTY_SUMMARY, "commitments": [], "investments": []})
 
 
 class ListTest(UserCommitmentsTestCase):
@@ -314,7 +315,7 @@ class ListTest(UserCommitmentsTestCase):
         )
         self.assertEqual(
             body["summary"],
-            {"total_committed_cents": 350_00, "commitments_count": 2, "in_funding_count": 2},
+            {"total_committed_cents": 350_00, "commitments_count": 2, "in_funding_count": 2, **NO_INVESTMENTS},
         )
 
 
@@ -421,7 +422,7 @@ class FundingStatusTest(UserCommitmentsTestCase):
         # L'import segueix reservat al wallet, però l'oportunitat ja no està en finançament.
         self.assertEqual(
             summary,
-            {"total_committed_cents": 100_00, "commitments_count": 1, "in_funding_count": 0},
+            {"total_committed_cents": 100_00, "commitments_count": 1, "in_funding_count": 0, **NO_INVESTMENTS},
         )
         self.assertEqual(summary["total_committed_cents"], wallet["committed_cents"])
 
@@ -446,7 +447,7 @@ class SummaryTest(UserCommitmentsTestCase):
 
         self.assertEqual(
             body["summary"],
-            {"total_committed_cents": 1_600_00, "commitments_count": 3, "in_funding_count": 2},
+            {"total_committed_cents": 1_600_00, "commitments_count": 3, "in_funding_count": 2, **NO_INVESTMENTS},
         )
         self.assertEqual(
             sorted(item["opportunity"]["funding_status"] for item in body["commitments"]),
@@ -542,7 +543,7 @@ class PendingReviewTest(UserCommitmentsTestCase):
 
         self.assertEqual(
             body["summary"],
-            {"total_committed_cents": 5_100_00, "commitments_count": 2, "in_funding_count": 1},
+            {"total_committed_cents": 5_100_00, "commitments_count": 2, "in_funding_count": 1, **NO_INVESTMENTS},
         )
         self.assertEqual(wallet["committed_cents"], 5_100_00)
         self.assertEqual(wallet["available_cents"], 2_900_00)

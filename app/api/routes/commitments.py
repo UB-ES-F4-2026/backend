@@ -24,6 +24,7 @@ from app.core.commitments import (
     release_funds,
     reserve_funds,
 )
+from app.core.distributions import completed_investments, received_distributions
 from app.core.funding import FundingStatus, funding_status
 from app.core.wallet import lock_wallet
 from app.models.commitment import Commitment
@@ -33,12 +34,15 @@ from app.schemas.commitment import (
     CommitmentOpportunityRead,
     CommitmentRead,
     CommitmentResultRead,
+    ContributionRead,
     OpportunityFundingRead,
+    ReceivedDistributionRead,
     RetireCommitmentResultRead,
     RetiredCommitmentRead,
     UserCommitmentRead,
     UserCommitmentsRead,
     UserCommitmentsSummaryRead,
+    UserInvestmentRead,
 )
 from app.schemas.wallet import BalanceRead
 
@@ -75,6 +79,19 @@ def estimated_equity(opportunity: Opportunity, amount_cents: int) -> Decimal | N
         amount_cents,
         pre_investment_valuation_cents=opportunity.business.pre_investment_valuation_cents,
         target_amount_cents=opportunity.target_amount_cents,
+    )
+
+
+def opportunity_read(opportunity: Opportunity, now: datetime) -> CommitmentOpportunityRead:
+    return CommitmentOpportunityRead(
+        id=opportunity.id,
+        title=opportunity.title,
+        type=opportunity.type,
+        funding_status=funding_status(opportunity, now),
+        target_amount_cents=opportunity.target_amount_cents,
+        committed_cents=opportunity.committed_cents,
+        deadline=opportunity.deadline,
+        is_public=is_public(opportunity),
     )
 
 
@@ -211,13 +228,16 @@ def get_my_commitments(
     db: DbSession,
     response: Response,
 ) -> UserCommitmentsRead:
-    """Compromisos de l'usuari autenticat, del més recent al més antic.
+    """Compromisos reservats i inversions completades de l'usuari autenticat.
 
-    Cada compromís es llista per separat, amb l'estat i el progrés que
+    Cada compromís reservat es llista per separat, amb l'estat i el progrés que
     l'oportunitat té ara. Inclou les aportacions inicials a oportunitats pròpies
     pendents de revisió, que compten al total però no tenen detall públic. Els
-    compromisos retirats ja no hi són. Les inversions completades es conserven
-    a la llista, però no sumen al total reservat.
+    compromisos retirats ja no hi són.
+
+    Quan l'adquisició s'ha completat, totes les aportacions a l'oportunitat
+    s'agrupen en una sola inversió amb el que l'usuari ha rebut dels repartiments
+    (US08.3): només la seva part, mai el total repartit ni la d'altres inversors.
     """
     response.headers["Cache-Control"] = "no-store"
     rows = db.execute(
@@ -228,6 +248,8 @@ def get_my_commitments(
         .options(joinedload(Opportunity.real_estate), joinedload(Opportunity.business))
         .order_by(Commitment.created_at.desc(), Commitment.id.desc())
     ).all()
+    opportunities = {opportunity.id: opportunity for _, opportunity in rows}
+    received = received_distributions(db, current_user.id)
 
     now = datetime.now(UTC)
     commitments = [
@@ -237,28 +259,41 @@ def get_my_commitments(
             created_at=commitment.created_at,
             estimated_equity=estimated_equity(opportunity, commitment.amount_cents),
             can_retire=is_retirable(commitment, opportunity, now),
-            completed_at=commitment.completed_at,
-            opportunity=CommitmentOpportunityRead(
-                id=opportunity.id,
-                title=opportunity.title,
-                type=opportunity.type,
-                funding_status=funding_status(opportunity, now),
-                target_amount_cents=opportunity.target_amount_cents,
-                committed_cents=opportunity.committed_cents,
-                deadline=opportunity.deadline,
-                is_public=is_public(opportunity),
-            ),
+            opportunity=opportunity_read(opportunity, now),
         )
         for commitment, opportunity in rows
+        if commitment.completed_at is None
     ]
+    investments = []
+    for investment in completed_investments(commitment for commitment, _ in rows):
+        opportunity = opportunities[investment.opportunity_id]
+        distributions = received.get(investment.opportunity_id, [])
+        investments.append(
+            UserInvestmentRead(
+                opportunity=opportunity_read(opportunity, now),
+                completed_at=investment.completed_at,
+                estimated_equity=estimated_equity(opportunity, investment.invested_cents),
+                invested_cents=investment.invested_cents,
+                received_cents=sum(item.amount_cents for item in distributions),
+                contributions=[
+                    ContributionRead.model_validate(item) for item in investment.contributions
+                ],
+                distributions=[
+                    ReceivedDistributionRead.model_validate(item) for item in distributions
+                ],
+            )
+        )
     return UserCommitmentsRead(
         summary=UserCommitmentsSummaryRead(
-            total_committed_cents=sum(item.amount_cents for item in commitments if item.completed_at is None),
+            total_committed_cents=sum(item.amount_cents for item in commitments),
             commitments_count=len(commitments),
             in_funding_count=sum(
                 item.opportunity.funding_status == FundingStatus.IN_FUNDING
                 for item in commitments
             ),
+            total_invested_cents=sum(item.invested_cents for item in investments),
+            total_received_cents=sum(item.received_cents for item in investments),
         ),
         commitments=commitments,
+        investments=investments,
     )
