@@ -411,6 +411,10 @@ INSERT_REAL_ESTATE_SQL = """
 #   de novedades publica con `promotora.flujos.e2e`, y solo en «Rehabilitación
 #   Carrer Major». Una novedad no cambia importes ni recuentos. Quien necesite
 #   leerlas registra su propio inversor y compromete saldo en esa oportunidad.
+# - Repartos (US08.1): repartir exige una oportunidad propia con la adquisición
+#   completada, y ningún flujo puede publicarla. Por eso el flujo de repartos
+#   escribe con las cuentas `repartiments.*.<n>.e2e`: tres conjuntos idénticos,
+#   uno por intento, que ningún otro flujo usa.
 # ---------------------------------------------------------------------------
 
 E2E_PASSWORD = "Password123!"
@@ -1456,6 +1460,59 @@ def distribute_e2e_funds(client: httpx.Client, backend_url: str, block: dict) ->
             raise RuntimeError("❌ Repetir la petició ha canviat el repartiment E2E")
 
 
+# Flux «Repartir fondos» (US08.1): tres conjunts idèntics, un per intent (1 execució + 2
+# reintents de la CI). Cada un té la seva entitat i la seva inversora, i cap repartiment: el flux
+# tria el primer amb el saldo inicial de l'entitat. A «Reparto E2E <n>», amb l'adquisició
+# completada, l'entitat hi té el 20 % i la inversora el 80 %. «… pendiente de adquisición» està
+# finançada, però l'adquisició no s'ha completat. Saldos finals: entitat 1.000,00 € disponibles i
+# 200,00 € compromesos; inversora 0,00 € disponibles i 800,00 € compromesos.
+E2E_DISTRIBUTION_SETS = (1, 2, 3)
+E2E_DISTRIBUTION_PROMOTER_WALLET = (100_000, 20_000)
+E2E_DISTRIBUTION_INVESTOR_WALLET = (0, 80_000)
+
+
+def prepare_e2e_distribution_sets(client: httpx.Client, backend_url: str, block: dict) -> None:
+    """Crea per l'API els conjunts del flux de repartiment, amb l'adquisició completada."""
+    template = next(item for item in e2e_opportunities if item["type"] == "real_estate")
+    sets = []
+    for number in E2E_DISTRIBUTION_SETS:
+        accounts = [
+            {"email": f"repartiments.promotora.{number}.e2e@fintech.com", "first_name": "Rita",
+             "last_name": "Repartiments", "deposit_cents": 140_000,
+             "promoting_entity": {"legal_name": f"Repartiments E2E {number} SL"}},
+            {"email": f"repartiments.inversora.{number}.e2e@fintech.com", "first_name": "Roc",
+             "last_name": "Repartiments", "deposit_cents": 160_000},
+        ]
+        for account in accounts:
+            uid = register_e2e_account(client, backend_url, account)
+            block["sessions"][account["email"]] = login_headers(
+                client, backend_url, account["email"], E2E_PASSWORD
+            )
+            credit_wallet(client, backend_url, user_id=uid, amount_cents=account["deposit_cents"],
+                          reference=account["email"].split("@")[0].replace(".", "_"))
+        owner, investor = (account["email"] for account in accounts)
+        ids = {}
+        for title in (f"Reparto E2E {number}", f"Reparto E2E {number} pendiente de adquisición"):
+            item = {key: value for key, value in template.items() if key != "final_state"}
+            item.update(owner=owner, title=title, target_amount_cents=100_000,
+                        minimum_contribution_cents=5_000, initial_contribution_cents=20_000,
+                        published_days_ago=1)
+            ids[title] = create_e2e_opportunity(client, backend_url, block["sessions"][owner], item)
+            run_e2e_sql([(E2E_PUBLISH_SQL, dict(owner=owner, title=title, type="real_estate",
+                                                published_at=datetime.now(UTC)))])
+            response = client.post(f"{backend_url}/api/opportunities/{ids[title]}/commitments",
+                                   json={"amount_cents": 80_000}, headers=block["sessions"][investor])
+            fail_unless(response, 201, f"Finançar «{title}»")
+        completed_id, funded_id = ids.values()
+        response = client.post(f"{backend_url}/api/moderation/acquisitions/{completed_id}/complete",
+                               json={"external_operation_confirmed": True},
+                               headers=block["sessions"][MODERATOR_EMAIL])
+        fail_unless(response, 200, f"Completar l'adquisició de «Reparto E2E {number}»")
+        sets.append(dict(owner=owner, investor=investor, completed_id=completed_id, funded_id=funded_id))
+    block["distribution_sets"] = sets
+    print(f"✅ Conjunts del flux de repartiment: {len(sets)}")
+
+
 def publish_e2e_announcements(client: httpx.Client, backend_url: str, block: dict) -> None:
     """Publica las novedades por la API y deja una leída para `inversora.e2e`."""
     now = datetime.now(UTC)
@@ -1658,6 +1715,18 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
     expect("Completades que admeten repartiments", {
         (item["id"], item["investors_count"]) for item in own if item["can_distribute"]
     }, {(oid, 2) for oid in completed_ids})
+    for distribution_set in block["distribution_sets"]:
+        owner, investor = distribution_set["owner"], distribution_set["investor"]
+        for email, expected_wallet in ((owner, E2E_DISTRIBUTION_PROMOTER_WALLET),
+                                       (investor, E2E_DISTRIBUTION_INVESTOR_WALLET)):
+            wallet = get("/api/me/wallet", email)
+            expect(f"Saldo inicial de {email}",
+                   (wallet["available_cents"], wallet["committed_cents"]), expected_wallet)
+            expect(f"Avisos inicials de {email}", get("/api/me/notifications", email)["notifications"], [])
+        expect(f"Oportunitats de {owner}", {
+            (item["id"], item["investors_count"], item["can_distribute"])
+            for item in get("/api/me/opportunities", owner)["opportunities"]
+        }, {(distribution_set["completed_id"], 2, True), (distribution_set["funded_id"], 2, False)})
 
     for email, oid in block["saved_examples"]:
         expect("Marcador privat persistent", get(f"/api/opportunities/{oid}", email)["saved"], True)
@@ -1790,6 +1859,7 @@ def seed_database(backend_url: str) -> None:
         commit_e2e_funds(client, backend_url, e2e_block)
         complete_e2e_acquisitions(client, backend_url, e2e_block)
         distribute_e2e_funds(client, backend_url, e2e_block)
+        prepare_e2e_distribution_sets(client, backend_url, e2e_block)
         publish_e2e_announcements(client, backend_url, e2e_block)
         verify_e2e_data(client, backend_url, e2e_block)
 
