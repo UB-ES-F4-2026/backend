@@ -1524,7 +1524,9 @@ def prepare_e2e_distribution_sets(client: httpx.Client, backend_url: str, block:
             item.update(owner=owner, title=title, target_amount_cents=100_000,
                         minimum_contribution_cents=5_000, initial_contribution_cents=20_000,
                         published_days_ago=1)
-            ids[title] = create_e2e_opportunity(client, backend_url, block["sessions"][owner], item, number)
+            ids[title] = create_e2e_opportunity(
+                client, backend_url, block["sessions"][owner], item, index=number
+            )
             run_e2e_sql([(E2E_PUBLISH_SQL, dict(owner=owner, title=title, type="real_estate",
                                                 published_at=datetime.now(UTC)))])
             response = client.post(f"{backend_url}/api/opportunities/{ids[title]}/commitments",
@@ -1603,6 +1605,26 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
         )
         fail_unless(response, 200, f"Consultar {path}")
         return response.json()
+
+    # La galeria ha de conservar la varietat del seed i la primera imatge com a portada.
+    # Inclou oportunitats no públiques, consultades amb els permisos de moderació.
+    for index, opportunity in enumerate(e2e_opportunities):
+        title = opportunity["title"]
+        opportunity_id = block["opportunity_ids"][title]
+        detail = get(f"/api/moderation/opportunities/{opportunity_id}", MODERATOR_EMAIL)
+        images = detail["images"]
+        expected_count = index % 3 + 1
+        expect(f"Nombre d'imatges de «{title}»", len(images), expected_count)
+        expect(
+            f"Ordre de les imatges de «{title}»",
+            [image["position"] for image in images],
+            list(range(expected_count)),
+        )
+        expect(
+            f"Portada de «{title}»",
+            detail["cover_image_url"],
+            images[0]["url"] if images else None,
+        )
 
     for email, (available, committed) in E2E_EXPECTED_WALLETS.items():
         wallet = get("/api/me/wallet", email)
@@ -1859,8 +1881,7 @@ def seed_database(backend_url: str) -> None:
                 payload["business"] = business_details[opportunity["title"]]
             response = client.post(
                 OPPORTUNITIES_URL.format(API_BASE_URL=backend_url),
-                data={"metadata": json.dumps(payload)},
-                files= [
+                files=[
                     ("metadata", (None, json.dumps(payload))),
                     *(("images", image) for image in choose_mod3_images(index)),
                 ],
