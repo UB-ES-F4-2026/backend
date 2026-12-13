@@ -1647,6 +1647,13 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
         expect("Inversions completades conservades", len(history["commitments"]), 2)
         expect("Marcadors de compleció persistents", all(
             row["completed_at"] and not row["can_retire"] for row in history["commitments"]), True)
+    # Un avís per repartiment per a la inversora, amb la seva part; cap per a qui reparteix.
+    received = get("/api/me/notifications", completed["investor"])
+    expect("Avisos de repartiment de la inversora", [
+        (item["type"], item["amount_cents"], item["is_read"]) for item in received["notifications"]
+    ], [("distribution", total - own_share, False) for total, own_share in reversed(E2E_DISTRIBUTIONS)])
+    expect("Avisos de qui reparteix", get(
+        "/api/me/notifications", completed["owner"])["notifications"], [])
     own = get("/api/me/opportunities", completed["owner"])["opportunities"]
     expect("Completades que admeten repartiments", {
         (item["id"], item["investors_count"]) for item in own if item["can_distribute"]
