@@ -351,6 +351,10 @@ class PromoterOpportunityRead(BaseModel):
     can_manage: bool
     # Si l'entitat hi pot publicar novetats: mentre és publicada (US06.3).
     can_publish_announcements: bool
+    # Nul·la mentre l'adquisició no s'ha completat (US07.2).
+    acquisition_completed_at: datetime | None
+    # Si l'entitat hi pot repartir fons: amb l'adquisició completada (US08.1).
+    can_distribute: bool
 
 
 class OpportunityLocationRead(BaseModel):
@@ -392,6 +396,12 @@ class PromoterOpportunityEditRead(BaseModel):
     images: list[OpportunityImageRead]
     date_published: datetime | None
     can_manage: bool
+    # Quants usuaris diferents hi han compromès saldo; mai qui són.
+    investors_count: int
+    # Nul·la mentre l'adquisició no s'ha completat (US07.2).
+    acquisition_completed_at: datetime | None
+    # Si l'entitat hi pot repartir fons: amb l'adquisició completada (US08.1).
+    can_distribute: bool
 
 
 class PromoterOpportunitiesSummaryRead(BaseModel):
