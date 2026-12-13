@@ -26,6 +26,7 @@ import time
 import zlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 
@@ -1430,6 +1431,31 @@ def complete_e2e_acquisitions(client: httpx.Client, backend_url: str, block: dic
     block["completed_examples"] = dict(ids=completed_ids, owner=owner, investor=investor)
 
 
+# Repartiments de la immobiliària completada (entitat 20 %, inversora 80 %): un de
+# normal, un amb cèntims sobrants i un de superior al capital invertit (beneficis).
+# L'empresa completada no en té cap: cobreix el cas d'historial buit.
+E2E_DISTRIBUTIONS = ((10_000, 2_000), (3_333, 667), (120_000, 24_000))
+
+
+def distribute_e2e_funds(client: httpx.Client, backend_url: str, block: dict) -> None:
+    """Reparteix fons per l'API i comprova que repetir una petició no en fa un altre."""
+    completed = block["completed_examples"]
+    path = f"{backend_url}/api/opportunities/{completed['ids'][0]}/distributions"
+    headers = block["sessions"][completed["owner"]]
+    for amount_cents, promoter_share_cents in E2E_DISTRIBUTIONS:
+        key = str(uuid5(NAMESPACE_URL, f"fintech-e2e-distribution-{amount_cents}"))
+        body = {"amount_cents": amount_cents, "idempotency_key": key}
+        response = client.post(path, json=body, headers=headers)
+        fail_unless(response, 201, "Repartir fons E2E")
+        result = response.json()
+        if (result["investors_count"], result["promoter_share_cents"]) != (2, promoter_share_cents):
+            raise RuntimeError(f"❌ Repartiment E2E inesperat: {result}")
+        retry = client.post(path, json=body, headers=headers)
+        fail_unless(retry, 201, "Repetir el repartiment E2E amb la mateixa clau")
+        if retry.json() != result:
+            raise RuntimeError("❌ Repetir la petició ha canviat el repartiment E2E")
+
+
 def publish_e2e_announcements(client: httpx.Client, backend_url: str, block: dict) -> None:
     """Publica las novedades por la API y deja una leída para `inversora.e2e`."""
     now = datetime.now(UTC)
@@ -1612,15 +1638,19 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
         item["id"] for item in acquisitions), set())
     expect("Completades excloses del panell", completed_ids.intersection(
         item["opportunity_id"] for item in panel["activities"]), set())
-    for email, expected_available in ((completed["owner"], 160_000), (completed["investor"], 40_000)):
+    for email, expected_available in ((completed["owner"], 53_334), (completed["investor"], 146_666)):
         wallet = get("/api/me/wallet", email)
-        expect("Saldo després de completar", (wallet["available_cents"], wallet["committed_cents"]),
+        expect("Saldo després de completar i repartir", (wallet["available_cents"], wallet["committed_cents"]),
                (expected_available, 0))
         history = get("/api/me/commitments", email)
         expect("Reserves consumides", history["summary"]["total_committed_cents"], 0)
         expect("Inversions completades conservades", len(history["commitments"]), 2)
         expect("Marcadors de compleció persistents", all(
             row["completed_at"] and not row["can_retire"] for row in history["commitments"]), True)
+    own = get("/api/me/opportunities", completed["owner"])["opportunities"]
+    expect("Completades que admeten repartiments", {
+        (item["id"], item["investors_count"]) for item in own if item["can_distribute"]
+    }, {(oid, 2) for oid in completed_ids})
 
     for email, oid in block["saved_examples"]:
         expect("Marcador privat persistent", get(f"/api/opportunities/{oid}", email)["saved"], True)
@@ -1752,6 +1782,7 @@ def seed_database(backend_url: str) -> None:
         # Con todo publicado, el capital se compromete por la API.
         commit_e2e_funds(client, backend_url, e2e_block)
         complete_e2e_acquisitions(client, backend_url, e2e_block)
+        distribute_e2e_funds(client, backend_url, e2e_block)
         publish_e2e_announcements(client, backend_url, e2e_block)
         verify_e2e_data(client, backend_url, e2e_block)
 
