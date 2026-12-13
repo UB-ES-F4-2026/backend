@@ -355,6 +355,8 @@ class PromoterOpportunityRead(BaseModel):
     acquisition_completed_at: datetime | None
     # Si l'entitat hi pot repartir fons: amb l'adquisició completada (US08.1).
     can_distribute: bool
+    # Total repartit entre els inversors; 0 si encara no n'hi ha cap (US08.2).
+    distributed_cents: int
 
 
 class OpportunityLocationRead(BaseModel):
@@ -402,6 +404,8 @@ class PromoterOpportunityEditRead(BaseModel):
     acquisition_completed_at: datetime | None
     # Si l'entitat hi pot repartir fons: amb l'adquisició completada (US08.1).
     can_distribute: bool
+    # Total repartit entre els inversors; 0 si encara no n'hi ha cap (US08.2).
+    distributed_cents: int
 
 
 class PromoterOpportunitiesSummaryRead(BaseModel):
