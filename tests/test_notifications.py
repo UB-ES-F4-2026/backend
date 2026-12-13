@@ -121,6 +121,8 @@ class NotificationsTest(IntegrationTestCase):
                 "opportunity_title": self.opportunity["title"],
                 "title": "Avance de las obras",
                 "preview": MESSAGE,
+                "type": "announcement",
+                "amount_cents": None,
                 "is_read": False,
             },
         )
@@ -202,6 +204,8 @@ class NotificationsTest(IntegrationTestCase):
                 "opportunity_title": self.opportunity["title"],
                 "title": "Avance de las obras",
                 "message": message.strip(),
+                "type": "announcement",
+                "amount_cents": None,
                 "is_read": True,
             },
         )

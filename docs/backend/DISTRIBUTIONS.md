@@ -93,6 +93,61 @@ import), amb una part per compte. Les parts de 0 cèntims no es desen. El downgr
 elimina les dues taules, però es bloqueja si hi ha repartiments: els saldos ja
 abonats quedarien sense justificar.
 
+## Notificacions — backend #177, contracte per a frontend #164
+
+En la mateixa transacció del repartiment, cada inversor amb una part superior a 0
+cèntims rep una notificació. L'entitat que reparteix no en rep cap, encara que hi
+hagi invertit. Si el repartiment falla no se'n crea cap, i repetir la petició amb
+la mateixa clau no en crea de noves.
+
+`GET /api/me/notifications` barreja novetats i repartiments, del més recent al més
+antic. Tots els elements porten `type`:
+
+```json
+{
+  "unread_count": 2,
+  "notifications": [
+    {
+      "id": 41, "type": "distribution",
+      "opportunity_id": 34, "opportunity_title": "Residencial Poblenou",
+      "title": null, "preview": null, "amount_cents": 46500,
+      "published_at": "2026-12-13T16:00:00Z", "is_read": false
+    },
+    {
+      "id": 31, "type": "announcement",
+      "opportunity_id": 7, "opportunity_title": "Piso en Girona",
+      "title": "Avance de las obras", "preview": "Las obras han comenzado.",
+      "amount_cents": null,
+      "published_at": "2026-12-07T18:42:10Z", "is_read": false
+    }
+  ]
+}
+```
+
+| Camp | `announcement` | `distribution` |
+|---|---|---|
+| `title` | Títol de la novetat | `null` |
+| `preview` (llista) / `message` (detall) | Text de la novetat | `null` |
+| `amount_cents` | `null` | Import que ha rebut l'usuari |
+| `published_at` | Data de publicació | Data del repartiment |
+
+El backend no redacta cap text per als repartiments: el frontend el compon amb
+`opportunity_title` i `amount_cents`. Mai s'hi inclou el total repartit ni la part
+d'un altre inversor.
+
+`GET /api/me/notifications/{id}` retorna els mateixos camps, amb `message` en lloc
+de `preview`, i la deixa llegida. La lectura, els 401 i els 404 funcionen igual per
+als dos tipus.
+
+**Ordre de publicació:** el frontend anterior a la #164 exigeix `title` i `preview`
+de text i, si en falta un, mostra un error en lloc de tota la llista. La #164 s'ha de
+publicar abans que la #163, o alhora: fins llavors no es pot repartir des de la web.
+
+Migració 460968064549: `notifications.distribution_id`, amb una notificació com a
+màxim per usuari i repartiment i la restricció que cada una sigui d'una novetat o
+d'un repartiment. Les existents es conserven. El downgrade només elimina els avisos
+de repartiment, no els repartiments.
+
 ## Fora d'abast
 
-Notificacions (#177), historial de l'entitat (#178) i imports rebuts (#179).
+Historial de l'entitat (#178) i imports rebuts (#179).

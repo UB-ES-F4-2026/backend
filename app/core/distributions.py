@@ -16,6 +16,7 @@ from app.core.opportunity_editing import lock_own_opportunity
 from app.core.wallet import lock_wallet
 from app.models.commitment import Commitment
 from app.models.distribution import Distribution, DistributionShare
+from app.models.notification import Notification
 from app.models.opportunity import Opportunity
 from app.models.wallet import Wallet
 
@@ -110,8 +111,10 @@ def distribute_funds(
     inversions no poden canviar mentre es calcula el repartiment.
 
     Si la clau ja identifica un repartiment del mateix import en l'oportunitat,
-    el retorna sense moure saldo: dues peticions simultànies amb la mateixa clau
-    s'esperen a l'oportunitat i la segona el troba fet.
+    el retorna sense moure saldo ni tornar a notificar: dues peticions simultànies
+    amb la mateixa clau s'esperen a l'oportunitat i la segona el troba fet.
+
+    Cada inversor amb una part rep una notificació, excepte l'entitat que reparteix.
 
     El saldo ha de cobrir tot l'import, encara que una part torni a l'entitat.
     Llança `OpportunityNotFound`, `IdempotencyKeyReused`, `AcquisitionNotCompleted`
@@ -167,6 +170,8 @@ def distribute_funds(
                 distribution_id=distribution.id, user_id=account_id, amount_cents=share_cents
             )
         )
+        if account_id != user_id:
+            db.add(Notification(user_id=account_id, distribution_id=distribution.id))
     db.flush()
     return DistributionResult(
         distribution=distribution,
