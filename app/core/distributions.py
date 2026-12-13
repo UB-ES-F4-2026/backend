@@ -48,26 +48,6 @@ def accepts_distributions(opportunity: Opportunity) -> bool:
     return opportunity.acquisition_completed_at is not None
 
 
-# Total repartit a l'oportunitat, 0 si encara no n'hi ha cap (US08.2). La suma de
-# PostgreSQL és `numeric`: es torna a enter perquè l'API no hi posi decimals.
-distributed_cents = (
-    select(cast(func.coalesce(func.sum(Distribution.amount_cents), 0), BigInteger))
-    .where(Distribution.opportunity_id == Opportunity.id)
-    .correlate(Opportunity)
-    .scalar_subquery()
-)
-
-
-def opportunity_distributions(db: Session, opportunity_id: int) -> list[Distribution]:
-    """Repartiments d'una oportunitat, del més recent al més antic (US08.2)."""
-    return list(
-        db.scalars(
-            select(Distribution)
-            .where(Distribution.opportunity_id == opportunity_id)
-            .order_by(Distribution.created_at.desc(), Distribution.id.desc())
-        )
-    )
-
 def is_completed_investment(commitment: Commitment) -> bool:
     """Només compten les inversions completades i no retirades."""
     return commitment.completed_at is not None and commitment.retired_at is None
@@ -142,6 +122,26 @@ def received_distributions(db: Session, user_id: int) -> dict[int, list[Received
             ReceivedDistribution(distribution_id, amount_cents, created_at)
         )
     return received
+
+# Total repartit a l'oportunitat, 0 si encara no n'hi ha cap (US08.2). La suma de
+# PostgreSQL és `numeric`: es torna a enter perquè l'API no hi posi decimals.
+distributed_cents = (
+    select(cast(func.coalesce(func.sum(Distribution.amount_cents), 0), BigInteger))
+    .where(Distribution.opportunity_id == Opportunity.id)
+    .correlate(Opportunity)
+    .scalar_subquery()
+)
+
+
+def opportunity_distributions(db: Session, opportunity_id: int) -> list[Distribution]:
+    """Repartiments d'una oportunitat, del més recent al més antic (US08.2)."""
+    return list(
+        db.scalars(
+            select(Distribution)
+            .where(Distribution.opportunity_id == opportunity_id)
+            .order_by(Distribution.created_at.desc(), Distribution.id.desc())
+        )
+    )
 
 def invested_amounts(commitments: Iterable[Commitment]) -> dict[int, int]:
     """Total invertit per compte, ordenat per la inversió completada més antiga.
