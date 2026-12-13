@@ -281,6 +281,7 @@ class ListTest(PromoterOpportunitiesTestCase):
                 "can_publish_announcements": True,
                 "acquisition_completed_at": None,
                 "can_distribute": False,
+                "distributed_cents": 0,
             },
         )
 
@@ -426,6 +427,7 @@ class InvestorsCountTest(PromoterOpportunitiesTestCase):
                 "can_publish_announcements",
                 "acquisition_completed_at",
                 "can_distribute",
+                "distributed_cents",
             },
         )
         # Amb inversors externs ja no es pot editar ni cancel·lar.

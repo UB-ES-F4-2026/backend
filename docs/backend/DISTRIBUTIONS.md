@@ -148,6 +148,49 @@ màxim per usuari i repartiment i la restricció que cada una sigui d'una noveta
 d'un repartiment. Les existents es conserven. El downgrade només elimina els avisos
 de repartiment, no els repartiments.
 
+## Consulta dels repartiments — US08.2
+
+Contracte perquè l'entitat promotora consulti a «Mis oportunidades» quant ha
+repartit en cada oportunitat pròpia i quan.
+
+### Total repartit
+
+Cada element de `GET /api/me/opportunities` i el detall
+`GET /api/me/opportunities/{id}` inclouen `distributed_cents`: la suma dels
+repartiments de l'oportunitat, en cèntims, o `0` si encara no n'hi ha cap. Una
+oportunitat sense l'adquisició completada no en pot tenir cap i sempre hi porta
+`0`: el frontend decideix si mostra la informació de repartiments amb
+`acquisition_completed_at`, no amb el total.
+
+### Historial
+
+`GET /api/me/opportunities/{id}/distributions`, amb cookie de sessió, retorna
+els repartiments de l'oportunitat pròpia, del més recent al més antic, amb
+`Cache-Control: no-store`:
+
+```json
+[
+  {"id": 13, "opportunity_id": 34, "amount_cents": 250000, "created_at": "2026-12-20T09:30:00Z"},
+  {"id": 12, "opportunity_id": 34, "amount_cents": 930000, "created_at": "2026-12-13T16:00:00Z"}
+]
+```
+
+- Cada element té la mateixa forma que `distribution` de la resposta del `POST`:
+  el frontend pot afegir el repartiment nou al capdavant de l'historial sense
+  tornar-lo a llegir.
+- `amount_cents` és el total repartit, no la part de cap inversor. No hi ha cap
+  identitat ni import per inversor.
+- Sense repartiments, `[]`, també si l'adquisició no s'ha completat.
+- Un reintent amb la mateixa clau no hi afegeix cap element, i un repartiment
+  rebutjat (409, 500) no hi apareix.
+- Dos repartiments amb el mateix `created_at` s'ordenen per `id` descendent.
+
+| Codi | Cos | Quan |
+|---|---|---|
+| 401 | `detail: Invalid or missing session` | Sense sessió o caducada |
+| 403 | `detail: A promoting entity is required` | El compte no té entitat promotora |
+| 404 | `detail: Opportunity not found` | Inexistent o d'una altra entitat |
+
 ## Imports rebuts per l'inversor — US08.3
 
 Contracte de «Mis inversiones» (backend #179, frontend #166).
@@ -216,6 +259,3 @@ Sense sessió o caducada, `401` amb `detail: Invalid or missing session`.
 **Ordre de publicació:** el frontend anterior a la #166 només llegeix `commitments`
 i deixaria de mostrar les inversions completades. S'han de publicar alhora.
 
-## Fora d'abast
-
-Historial de l'entitat (#178).

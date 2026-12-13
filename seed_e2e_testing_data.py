@@ -1789,6 +1789,17 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
     expect("Completades que admeten repartiments", {
         (item["id"], item["investors_count"]) for item in own if item["can_distribute"]
     }, {(oid, 2) for oid in completed_ids})
+    # US08.2: la immobiliària té tres repartiments, del més recent al més antic; l'empresa, cap.
+    real_estate_id, equity_id = completed["ids"]
+    expect("Total repartit de les completades", {
+        item["id"]: item["distributed_cents"] for item in own if item["id"] in completed_ids
+    }, {real_estate_id: sum(total for total, _ in E2E_DISTRIBUTIONS), equity_id: 0})
+    for oid, expected in ((real_estate_id, [total for total, _ in reversed(E2E_DISTRIBUTIONS)]),
+                          (equity_id, [])):
+        expect("Historial de repartiments", [
+            item["amount_cents"]
+            for item in get(f"/api/me/opportunities/{oid}/distributions", completed["owner"])
+        ], expected)
     for distribution_set in block["distribution_sets"]:
         owner, investor = distribution_set["owner"], distribution_set["investor"]
         for email, expected_wallet in ((owner, E2E_DISTRIBUTION_PROMOTER_WALLET),
