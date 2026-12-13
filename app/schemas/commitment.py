@@ -72,30 +72,74 @@ class CommitmentOpportunityRead(BaseModel):
 
 
 class UserCommitmentRead(BaseModel):
-    """Un compromís de l'usuari autenticat amb l'oportunitat on ha invertit."""
+    """Un compromís reservat de l'usuari autenticat amb la seva oportunitat."""
 
     id: int
     amount_cents: int
     created_at: datetime
     # Percentatge de l'empresa; només en oportunitats empresarials.
     estimated_equity: Decimal | None
-    # Si es pot retirar: no completada, oportunitat en finançament i no inicial.
+    # Si es pot retirar: oportunitat en finançament i aportació no inicial.
     can_retire: bool
-    # No nul quan ja s'ha consumit la reserva i la inversió està completada.
-    completed_at: datetime | None = None
     opportunity: CommitmentOpportunityRead
 
 
+class ContributionRead(BaseModel):
+    """Una de les aportacions que formen una inversió completada."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    amount_cents: int
+    created_at: datetime
+
+
+class ReceivedDistributionRead(BaseModel):
+    """Un repartiment rebut, amb la part de l'usuari autenticat i mai el total repartit."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    # Identificador del repartiment.
+    id: int
+    amount_cents: int
+    # Data i hora del repartiment.
+    created_at: datetime
+
+
+class UserInvestmentRead(BaseModel):
+    """Inversió de l'usuari en una oportunitat amb l'adquisició completada (US08.3).
+
+    N'hi ha una per oportunitat, encara que l'usuari hi hagi aportat diverses vegades.
+    """
+
+    opportunity: CommitmentOpportunityRead
+    completed_at: datetime
+    # Percentatge de l'empresa pel total invertit; només en oportunitats empresarials.
+    estimated_equity: Decimal | None
+    invested_cents: int
+    # Suma de `distributions`; 0 si encara no n'ha rebut cap.
+    received_cents: int
+    # Les dues llistes van del més recent al més antic.
+    contributions: list[ContributionRead]
+    distributions: list[ReceivedDistributionRead]
+
+
 class UserCommitmentsSummaryRead(BaseModel):
-    # Suma només de les reserves no completades: coincideix amb el saldo compromès.
+    # Suma dels compromisos reservats: coincideix amb el saldo compromès.
     total_committed_cents: int
     commitments_count: int
     # Compromisos, no oportunitats: dos en la mateixa oportunitat compten dos.
     in_funding_count: int
+    # Totals de les inversions completades.
+    total_invested_cents: int
+    total_received_cents: int
 
 
 class UserCommitmentsRead(BaseModel):
-    """Resum i llista dels compromisos de l'usuari, del més recent al més antic."""
+    """«Mis inversiones»: compromisos reservats i inversions completades, per separat."""
 
     summary: UserCommitmentsSummaryRead
+    # Un per aportació, del més recent al més antic.
     commitments: list[UserCommitmentRead]
+    # Una per oportunitat, de l'adquisició completada més recent a la més antiga.
+    investments: list[UserInvestmentRead]
