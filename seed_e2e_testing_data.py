@@ -973,19 +973,39 @@ E2E_FINAL_STATE_SQL = {
 }
 
 
-def tiny_png() -> bytes:
-    """PNG válido de 1x1 píxel: la galería del detalle puede decodificarlo."""
+def solid_color_png(color: tuple[int, int, int]) -> bytes:
+    """Genera un PNG rectangular de 320x180 píxeles y un único color RGB."""
 
     def chunk(kind: bytes, data: bytes) -> bytes:
         body = kind + data
         return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
 
-    header = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
-    pixel = zlib.compress(b"\x00\xf5\xa5\x24")
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixel) + chunk(b"IEND", b"")
+    width, height = 320, 180
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    scanline = b"\x00" + bytes(color) * width
+    image_data = zlib.compress(scanline * height)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", image_data)
+        + chunk(b"IEND", b"")
+    )
 
 
-E2E_IMAGE = tiny_png()
+E2E_IMAGE_RED = ("red.png", solid_color_png((255, 0, 0)), "image/png")
+E2E_IMAGE_GREEN = ("green.png", solid_color_png((0, 255, 0)), "image/png")
+E2E_IMAGE_BLUE = ("blue.png", solid_color_png((0, 0, 255)), "image/png")
+
+
+def choose_mod3_images(index: int) -> list[tuple[str, bytes, str]]:
+    """Selecciona entre una y tres imágenes según el índice módulo tres."""
+    match index % 3:
+        case 0:
+            return [E2E_IMAGE_RED]
+        case 1:
+            return [E2E_IMAGE_GREEN, E2E_IMAGE_RED]
+        case 2:
+            return [E2E_IMAGE_BLUE, E2E_IMAGE_GREEN, E2E_IMAGE_RED]
 
 
 def load_env() -> dict[str, str]:
@@ -1216,7 +1236,11 @@ def credit_wallet(
 
 
 def create_e2e_opportunity(
-    client: httpx.Client, backend_url: str, headers: dict[str, str], opportunity: dict
+    client: httpx.Client,
+    backend_url: str,
+    headers: dict[str, str],
+    opportunity: dict,
+    index: int,
 ) -> int:
     """Crea una oportunidad del bloque E2E por la API y devuelve su id."""
     # Solo viajan los campos de OpportunityCreate: Pydantic descarta el resto en silencio.
@@ -1225,10 +1249,13 @@ def create_e2e_opportunity(
         for key, value in opportunity.items()
         if key not in {"owner", "published_days_ago", "final_state"}
     }
+    files = [
+        ("metadata", (None, json.dumps(payload))),
+        *(("images", image) for image in choose_mod3_images(index)),
+    ]
     response = client.post(
         OPPORTUNITIES_URL.format(API_BASE_URL=backend_url),
-        data={"metadata": json.dumps(payload)},
-        files={"images": ("portada.png", E2E_IMAGE, "image/png")},
+        files=files,
         headers=headers,
     )
     fail_unless(response, 201, f"Crear la oportunidad «{opportunity['title']}»")
@@ -1308,9 +1335,9 @@ def create_e2e_block(client: httpx.Client, backend_url: str) -> dict:
     grant_e2e_moderator()
 
     opportunity_ids: dict[str, int] = {}
-    for opportunity in e2e_opportunities:
+    for i, opportunity in enumerate(e2e_opportunities):
         opportunity_ids[opportunity["title"]] = create_e2e_opportunity(
-            client, backend_url, sessions[opportunity["owner"]], opportunity
+            client, backend_url, sessions[opportunity["owner"]], opportunity, i
         )
 
     now = datetime.now(UTC)
@@ -1416,7 +1443,7 @@ def complete_e2e_acquisitions(client: httpx.Client, backend_url: str, block: dic
         item.update(owner=owner, title=f"Adquisició completada E2E {kind}",
                     target_amount_cents=100_000, minimum_contribution_cents=5_000,
                     initial_contribution_cents=20_000, published_days_ago=1)
-        oid = create_e2e_opportunity(client, backend_url, block["sessions"][owner], item)
+        oid = create_e2e_opportunity(client, backend_url, block["sessions"][owner], item, 3)
         run_e2e_sql([(E2E_PUBLISH_SQL, dict(owner=owner, title=item["title"], type=kind,
                                          published_at=datetime.now(UTC)))])
         response = client.post(f"{backend_url}/api/opportunities/{oid}/commitments",
@@ -1497,7 +1524,9 @@ def prepare_e2e_distribution_sets(client: httpx.Client, backend_url: str, block:
             item.update(owner=owner, title=title, target_amount_cents=100_000,
                         minimum_contribution_cents=5_000, initial_contribution_cents=20_000,
                         published_days_ago=1)
-            ids[title] = create_e2e_opportunity(client, backend_url, block["sessions"][owner], item)
+            ids[title] = create_e2e_opportunity(
+                client, backend_url, block["sessions"][owner], item, index=number
+            )
             run_e2e_sql([(E2E_PUBLISH_SQL, dict(owner=owner, title=title, type="real_estate",
                                                 published_at=datetime.now(UTC)))])
             response = client.post(f"{backend_url}/api/opportunities/{ids[title]}/commitments",
@@ -1576,6 +1605,26 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
         )
         fail_unless(response, 200, f"Consultar {path}")
         return response.json()
+
+    # La galeria ha de conservar la varietat del seed i la primera imatge com a portada.
+    # Inclou oportunitats no públiques, consultades amb els permisos de moderació.
+    for index, opportunity in enumerate(e2e_opportunities):
+        title = opportunity["title"]
+        opportunity_id = block["opportunity_ids"][title]
+        detail = get(f"/api/moderation/opportunities/{opportunity_id}", MODERATOR_EMAIL)
+        images = detail["images"]
+        expected_count = index % 3 + 1
+        expect(f"Nombre d'imatges de «{title}»", len(images), expected_count)
+        expect(
+            f"Ordre de les imatges de «{title}»",
+            [image["position"] for image in images],
+            list(range(expected_count)),
+        )
+        expect(
+            f"Portada de «{title}»",
+            detail["cover_image_url"],
+            images[0]["url"] if images else None,
+        )
 
     for email, (available, committed) in E2E_EXPECTED_WALLETS.items():
         wallet = get("/api/me/wallet", email)
@@ -1832,8 +1881,10 @@ def seed_database(backend_url: str) -> None:
                 payload["business"] = business_details[opportunity["title"]]
             response = client.post(
                 OPPORTUNITIES_URL.format(API_BASE_URL=backend_url),
-                data={"metadata": json.dumps(payload)},
-                files={"images": ("seed.png", SEED_IMAGE, "image/png")},
+                files=[
+                    ("metadata", (None, json.dumps(payload))),
+                    *(("images", image) for image in choose_mod3_images(index)),
+                ],
                 headers=headers,
             )
 
