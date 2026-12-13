@@ -53,6 +53,7 @@ EDIT_FIELDS = {
     "investors_count",
     "acquisition_completed_at",
     "can_distribute",
+    "distributed_cents",
 }
 JPEG_IMAGE = ("photo.jpg", b"\xff\xd8\xff\xe0image", "image/jpeg")
 
