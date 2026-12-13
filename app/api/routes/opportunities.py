@@ -26,7 +26,7 @@ from app.api.routes.commitments import is_public
 from app.api.routes.promoting_entity import published_projects_count, to_read
 from app.core.announcements import accepts_announcements
 from app.core.commitments import CommitmentError, InsufficientFunds, OpportunityNotFound
-from app.core.distributions import accepts_distributions
+from app.core.distributions import accepts_distributions, distributed_cents
 from app.core.funding import FundingStatus, funding_status
 from app.core import media
 from app.core.media import (
@@ -202,6 +202,9 @@ def to_edit_read(db: DbSession, opportunity: Opportunity) -> PromoterOpportunity
         ),
         acquisition_completed_at=opportunity.acquisition_completed_at,
         can_distribute=accepts_distributions(opportunity),
+        distributed_cents=db.scalar(
+            select(distributed_cents).where(Opportunity.id == opportunity.id)
+        ),
     )
 
 
@@ -550,7 +553,7 @@ def get_my_opportunities(
     ensure_promoter(db, current_user.id)
 
     rows = db.execute(
-        select(Opportunity, investors_count, external_commitments_exist)
+        select(Opportunity, investors_count, external_commitments_exist, distributed_cents)
         .where(
             Opportunity.user_id == current_user.id,
             Opportunity.status != OpportunityStatus.CANCELLED,
@@ -588,8 +591,9 @@ def get_my_opportunities(
             can_publish_announcements=accepts_announcements(opportunity),
             acquisition_completed_at=opportunity.acquisition_completed_at,
             can_distribute=accepts_distributions(opportunity),
+            distributed_cents=distributed,
         )
-        for opportunity, count, has_external in rows
+        for opportunity, count, has_external, distributed in rows
     ]
     published = [item for item in opportunities if item.date_published is not None]
     return PromoterOpportunitiesRead(

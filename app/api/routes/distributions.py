@@ -1,4 +1,4 @@
-"""Repartir fons entre els inversors d'una oportunitat pròpia."""
+"""Repartir fons entre els inversors d'una oportunitat pròpia i consultar-ne els repartiments."""
 from fastapi import APIRouter, HTTPException, Response, status
 from fastapi.responses import JSONResponse
 
@@ -13,7 +13,10 @@ from app.core.distributions import (
     AcquisitionNotCompleted,
     IdempotencyKeyReused,
     distribute_funds,
+    opportunity_distributions,
 )
+from app.models.distribution import Distribution
+from app.models.opportunity import Opportunity
 from app.schemas.distribution import (
     DistributionConflictCode,
     DistributionConflictRead,
@@ -24,6 +27,8 @@ from app.schemas.distribution import (
 from app.schemas.wallet import BalanceRead
 
 router = APIRouter(prefix="/api/opportunities", tags=["distributions"])
+# Consultes de l'entitat promotora sobre els repartiments de les seves oportunitats (US08.2).
+me_router = APIRouter(prefix="/api/me/opportunities", tags=["distributions"])
 
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -92,3 +97,24 @@ def create_distribution(
         db.rollback()
         raise
     return read
+
+
+@me_router.get("/{opportunity_id}/distributions", response_model=list[DistributionRead])
+def list_distributions(
+    opportunity_id: int,
+    current_user: CurrentUser,
+    db: DbSession,
+    response: Response,
+) -> list[Distribution]:
+    """Repartiments d'una oportunitat pròpia, del més recent al més antic (US08.2).
+
+    De cada un, només l'import total i la data: cap part ni identitat dels
+    inversors. Sense repartiments, la llista és buida. La d'una altra entitat no
+    existeix per a qui consulta.
+    """
+    response.headers.update(NO_STORE)
+    ensure_promoter(db, current_user.id)
+    opportunity = db.get(Opportunity, opportunity_id)
+    if opportunity is None or opportunity.user_id != current_user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, OPPORTUNITY_NOT_FOUND)
+    return opportunity_distributions(db, opportunity_id)
