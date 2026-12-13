@@ -279,6 +279,8 @@ class ListTest(PromoterOpportunitiesTestCase):
                 # En finançament i sense aportacions d'altres inversors: es pot gestionar.
                 "can_manage": True,
                 "can_publish_announcements": True,
+                "acquisition_completed_at": None,
+                "can_distribute": False,
             },
         )
 
@@ -422,6 +424,8 @@ class InvestorsCountTest(PromoterOpportunitiesTestCase):
                 "is_public",
                 "can_manage",
                 "can_publish_announcements",
+                "acquisition_completed_at",
+                "can_distribute",
             },
         )
         # Amb inversors externs ja no es pot editar ni cancel·lar.
