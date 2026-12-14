@@ -449,6 +449,8 @@ def edit_opportunity(
     if not changed:
         return EditResult(opportunity, [], [], changed=False)
 
+    # Una decisió de moderació presa sobre la versió anterior ja no és vàlida (US07.1).
+    opportunity.version += 1
     adjust_promoter_contribution(
         db, opportunity, initial, result.initial_contribution_cents or 0, now
     )

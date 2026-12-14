@@ -165,6 +165,8 @@ class AcquisitionsTest(IntegrationTestCase):
             private = response.json()
             public.pop("server_time")
             private.pop("server_time")
+            # La US07.1 hi afegeix la versió sobre la qual es decideix la revisió.
+            self.assertEqual(private.pop("version"), 1)
             self.assertEqual(private, public)
 
     def test_private_details_and_images_are_only_accessible_to_moderators(self):

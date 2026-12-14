@@ -500,7 +500,8 @@ def near_funded_twins(
 
 
 # `published_days_ago`: None deja la oportunidad pendiente de revisión.
-# `final_state`: cambio por SQL posterior a los compromisos (sin endpoint).
+# `final_state`: cambio posterior a los compromisos. El vencimiento y el cierre van por
+# SQL (sin endpoint); el rechazo, por la revisión de la US07.1.
 e2e_opportunities = [
     # --- Cartera de solo lectura (promotora.e2e) ---------------------------
     {
@@ -647,7 +648,8 @@ e2e_opportunities = [
         "owner": PORTFOLIO_PROMOTER_EMAIL,
         "type": "real_estate",
         "title": "Proyecto Rechazado No Visible",
-        "description": "Proyecto rechazado en la revisión: no debe aparecer en ninguna lista.",
+        # La entidad la edita antes de la revisión (`E2E_REJECTED_EDIT`).
+        "description": "Proyecto enviado a revisión.",
         "location": e2e_location("Ripoll", "Girona"),
         "target_amount_cents": 3_000_000,
         "minimum_contribution_cents": 10_000,
@@ -939,16 +941,29 @@ E2E_GRANT_MODERATOR_SQL = """
     WHERE email = %(email)s AND NOT is_moderator
 """
 
-# La publicación, el vencimiento, el cierre y el rechazo no tienen endpoint.
+# El vencimiento y el cierre no tienen endpoint, y la aprobación de la US07.1 publica
+# con la fecha actual: la publicación con fecha pasada se hace por SQL y registra la
+# revisión de `moderadora.e2e` en el mismo momento. Publicar ahora y rechazar van por
+# la API (`approve_e2e_opportunity` y `reject_e2e_opportunities`).
 # Clave natural: título, tipo y correo de la entidad propietaria. La condición
 # sobre `status` evita reescribir una oportunidad que ya haya cambiado de estado.
 E2E_PUBLISH_SQL = """
     UPDATE public.opportunities AS o
-    SET status = 'published', date_published = %(published_at)s
+    SET status = 'published', date_published = %(published_at)s,
+        reviewed_by_id = (SELECT id FROM public.users WHERE email = %(moderator)s),
+        reviewed_at = %(published_at)s
     FROM public.users AS u
     WHERE o.user_id = u.id AND u.email = %(owner)s
       AND o.title = %(title)s AND o.type = %(type)s AND o.status = 'draft'
 """
+
+# Edición de la entidad antes de la revisión: la moderadora rechaza la versión 2.
+E2E_REJECTED_EDIT = {
+    "description": (
+        "Proyecto rechazado en la revisión: no aparece en el catálogo y la entidad "
+        "lo ve como «Rechazada» en «Mis oportunidades»."
+    ),
+}
 
 E2E_FINAL_STATE_SQL = {
     "expired": """
@@ -964,13 +979,6 @@ E2E_FINAL_STATE_SQL = {
         FROM public.users AS u
         WHERE o.user_id = u.id AND u.email = %(owner)s
           AND o.title = %(title)s AND o.type = %(type)s AND o.status = 'published'
-    """,
-    "rejected": """
-        UPDATE public.opportunities AS o
-        SET status = 'rejected'
-        FROM public.users AS u
-        WHERE o.user_id = u.id AND u.email = %(owner)s
-          AND o.title = %(title)s AND o.type = %(type)s AND o.status = 'draft'
     """,
 }
 
@@ -1352,6 +1360,7 @@ def create_e2e_block(client: httpx.Client, backend_url: str) -> dict:
                     "title": opportunity["title"],
                     "type": opportunity["type"],
                     "published_at": now - timedelta(days=opportunity["published_days_ago"]),
+                    "moderator": MODERATOR_EMAIL,
                 },
             )
             for opportunity in e2e_opportunities
@@ -1403,7 +1412,7 @@ def commit_e2e_funds(client: httpx.Client, backend_url: str, block: dict) -> Non
 
     now = datetime.now(UTC)
     # Vencida hace dos días; cerrada ahora mismo.
-    moments = {"expired": now - timedelta(days=2), "closed": now, "rejected": None}
+    moments = {"expired": now - timedelta(days=2), "closed": now}
     run_e2e_sql(
         [
             (
@@ -1416,10 +1425,56 @@ def commit_e2e_funds(client: httpx.Client, backend_url: str, block: dict) -> Non
                 },
             )
             for opportunity in e2e_opportunities
-            if "final_state" in opportunity
+            if opportunity.get("final_state") in moments
         ]
     )
+    reject_e2e_opportunities(client, backend_url, block)
     print("✅ Estados finales E2E aplicados (vencida, cerrada y rechazada)")
+
+
+def approve_e2e_opportunity(
+    client: httpx.Client, backend_url: str, block: dict, opportunity_id: int, title: str
+) -> None:
+    """Publica ahora una propuesta recién creada con la aprobación de la US07.1.
+
+    Sin ediciones, la propuesta sigue en la versión 1.
+    """
+    response = client.post(
+        f"{backend_url}/api/moderation/opportunities/{opportunity_id}/approve",
+        json={"version": 1},
+        headers=block["sessions"][MODERATOR_EMAIL],
+    )
+    fail_unless(response, 200, f"Aprobar «{title}»")
+
+
+def reject_e2e_opportunities(client: httpx.Client, backend_url: str, block: dict) -> None:
+    """Rechaza por la API (US07.1) las propuestas que acaban rechazadas.
+
+    La entidad la edita antes de la revisión, así que la moderadora decide sobre la
+    versión 2 que le devuelve la ficha de moderación.
+    """
+    moderator = block["sessions"][MODERATOR_EMAIL]
+    for opportunity in e2e_opportunities:
+        if opportunity.get("final_state") != "rejected":
+            continue
+        title = opportunity["title"]
+        opportunity_id = block["opportunity_ids"][title]
+        response = client.patch(
+            f"{backend_url}/api/opportunities/{opportunity_id}",
+            files=[("metadata", (None, json.dumps(E2E_REJECTED_EDIT)))],
+            headers=block["sessions"][opportunity["owner"]],
+        )
+        fail_unless(response, 200, f"Editar «{title}» antes de la revisión")
+        detail = client.get(
+            f"{backend_url}/api/moderation/opportunities/{opportunity_id}", headers=moderator
+        )
+        fail_unless(detail, 200, f"Consultar la ficha de moderación de «{title}»")
+        response = client.post(
+            f"{backend_url}/api/moderation/opportunities/{opportunity_id}/reject",
+            json={"version": detail.json()["version"]},
+            headers=moderator,
+        )
+        fail_unless(response, 200, f"Rechazar «{title}»")
 
 
 E2E_COMPLETED_CONTRIBUTIONS = {"real_estate": (50_000, 30_000), "equity": (80_000,)}
@@ -1451,8 +1506,7 @@ def complete_e2e_acquisitions(client: httpx.Client, backend_url: str, block: dic
                     target_amount_cents=100_000, minimum_contribution_cents=5_000,
                     initial_contribution_cents=20_000, published_days_ago=1)
         oid = create_e2e_opportunity(client, backend_url, block["sessions"][owner], item, 3)
-        run_e2e_sql([(E2E_PUBLISH_SQL, dict(owner=owner, title=item["title"], type=kind,
-                                         published_at=datetime.now(UTC)))])
+        approve_e2e_opportunity(client, backend_url, block, oid, item["title"])
         for amount_cents in contributions:
             response = client.post(f"{backend_url}/api/opportunities/{oid}/commitments",
                 json={"amount_cents": amount_cents}, headers=block["sessions"][investor])
@@ -1536,8 +1590,7 @@ def prepare_e2e_distribution_sets(client: httpx.Client, backend_url: str, block:
             ids[title] = create_e2e_opportunity(
                 client, backend_url, block["sessions"][owner], item, index=number
             )
-            run_e2e_sql([(E2E_PUBLISH_SQL, dict(owner=owner, title=title, type="real_estate",
-                                                published_at=datetime.now(UTC)))])
+            approve_e2e_opportunity(client, backend_url, block, ids[title], title)
             response = client.post(f"{backend_url}/api/opportunities/{ids[title]}/commitments",
                                    json={"amount_cents": 80_000}, headers=block["sessions"][investor])
             fail_unless(response, 201, f"Finançar «{title}»")
@@ -1715,6 +1768,35 @@ def verify_e2e_data(client: httpx.Client, backend_url: str, block: dict) -> None
     pending_id = block["opportunity_ids"]["Coworking Pendiente de Revisión"]
     detail = get(f"/api/moderation/opportunities/{pending_id}", MODERATOR_EMAIL)
     expect("Detall no públic consultable pel moderador", detail["status"], "draft")
+    pending_reviews = get("/api/moderation/opportunities/pending", MODERATOR_EMAIL)
+    expect(
+        "Pendientes de revisión coherentes con el panel",
+        {item["id"] for item in pending_reviews},
+        {
+            item["opportunity_id"] for item in panel["activities"]
+            if item["activity_type"] == "pending_review"
+        },
+    )
+    expect(
+        "Versión de «Coworking Pendiente de Revisión» en la lista y la ficha",
+        {item["version"] for item in pending_reviews if item["id"] == pending_id},
+        {detail["version"]},
+    )
+    rejected_id = block["opportunity_ids"]["Proyecto Rechazado No Visible"]
+    rejected = get(f"/api/moderation/opportunities/{rejected_id}", MODERATOR_EMAIL)
+    expect(
+        "Propuesta editada y rechazada por la moderadora",
+        (rejected["status"], rejected["version"]),
+        ("rejected", 2),
+    )
+    expect(
+        "Propuesta rechazada en «Mis oportunidades»",
+        [
+            item["funding_status"] for item in portfolio["opportunities"]
+            if item["id"] == rejected_id
+        ],
+        ["rejected"],
+    )
     for path in ("/api/moderation/acquisitions", f"/api/moderation/opportunities/{pending_id}"):
         expect("Consulta de moderació protegida", client.get(
             f"{backend_url}{path}", headers=block["sessions"][INVESTOR_EMAIL],
