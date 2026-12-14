@@ -543,11 +543,12 @@ def get_my_opportunities(
 ) -> PromoterOpportunitiesRead:
     """Oportunitats de l'entitat promotora de l'usuari autenticat.
 
-    Llista les publicades, també les finançades, vençudes o tancades, i les
-    pendents de revisió; les rebutjades que no s'han arribat a publicar i les
-    cancel·lades no hi surten. «Publicada» vol dir amb data de publicació, el mateix criteri que
-    `published_projects_count` al perfil de l'entitat. Les pendents de revisió
-    es llisten però no compten al capital compromès ni com a publicades.
+    Llista les publicades, també les finançades, vençudes o tancades, les
+    pendents de revisió i les rebutjades (US07.1); les cancel·lades no hi surten.
+    «Publicada» vol dir amb data de publicació, el mateix criteri que
+    `published_projects_count` al perfil de l'entitat. Les pendents de revisió i
+    les rebutjades es llisten però no compten al capital compromès ni com a
+    publicades; el recompte de pendents només compta les que esperen revisió.
     """
     response.headers["Cache-Control"] = "no-store"
     ensure_promoter(db, current_user.id)
@@ -559,12 +560,12 @@ def get_my_opportunities(
             Opportunity.status != OpportunityStatus.CANCELLED,
             or_(
                 Opportunity.date_published.is_not(None),
-                Opportunity.status == OpportunityStatus.DRAFT,
+                Opportunity.status.in_([OpportunityStatus.DRAFT, OpportunityStatus.REJECTED]),
             ),
         )
         # Les dades de tipus decideixen si l'oportunitat té detall públic.
         .options(joinedload(Opportunity.real_estate), joinedload(Opportunity.business))
-        # Una pendent de revisió encara no té data de publicació: s'ordena per la de creació.
+        # Una pendent de revisió o rebutjada no té data de publicació: s'ordena per la de creació.
         .order_by(
             func.coalesce(Opportunity.date_published, Opportunity.created_at).desc(),
             Opportunity.id.desc(),
@@ -603,7 +604,9 @@ def get_my_opportunities(
             in_funding_count=sum(
                 item.funding_status == FundingStatus.IN_FUNDING for item in published
             ),
-            pending_review_count=len(opportunities) - len(published),
+            pending_review_count=sum(
+                item.funding_status == FundingStatus.PENDING_REVIEW for item in opportunities
+            ),
         ),
         opportunities=opportunities,
     )

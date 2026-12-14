@@ -42,6 +42,32 @@ class AuthSchemaTest(unittest.TestCase):
                 with self.assertRaises(ValidationError):
                     RegisterRequest(**payload)
 
+    def test_registration_accepts_only_ascii_passwords_up_to_72_characters(self):
+        valid_request = {
+            "email": "ada@example.com",
+            "first_name": "Ada",
+            "phone": "+34612345678",
+        }
+        for password in ("x" * 8, "x" * 72, "amb espais i $imbols!"):
+            with self.subTest(password=password):
+                request = RegisterRequest(**valid_request, password=password)
+                self.assertEqual(request.password, password)
+
+        # 80 bytes, 72 bytes exactes i un sol caràcter no ASCII.
+        for password in ("ñ" * 40, "ñ" * 36, "contraseña"):
+            with self.subTest(password=password):
+                with self.assertRaises(ValidationError) as caught:
+                    RegisterRequest(**valid_request, password=password)
+                self.assertEqual(
+                    [error["loc"] for error in caught.exception.errors()], [("password",)]
+                )
+
+    def test_login_accepts_non_ascii_passwords(self):
+        # Els comptes anteriors a la restricció del registre han de poder entrar.
+        request = LoginRequest(email="ada@example.com", password="contraseña")
+
+        self.assertEqual(request.password, "contraseña")
+
     def test_login_normalizes_email_and_rejects_a_password_over_the_limit(self):
         request = LoginRequest(email="ADA@EXAMPLE.COM", password="password1")
 

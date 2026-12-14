@@ -7,12 +7,13 @@ from phonenumbers import NumberParseException, PhoneNumberFormat
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.schemas.promoting_entity import PromotingEntityRegistration
+from app.schemas.text import StorableText
 
 
 class RegisterRequest(BaseModel):
     email: EmailStr
-    first_name: str = Field(min_length=1, max_length=100)
-    last_name: str | None = Field(default=None, max_length=100)
+    first_name: StorableText = Field(min_length=1, max_length=100)
+    last_name: StorableText | None = Field(default=None, max_length=100)
     phone: str = Field(min_length=1, max_length=20)
     password: str = Field(min_length=8, max_length=72)
     promoting_entity: PromotingEntityRegistration | None = None
@@ -41,6 +42,14 @@ class RegisterRequest(BaseModel):
             raise ValueError("Número de teléfono no válido")
 
         return phonenumbers.format_number(number, PhoneNumberFormat.E164)
+
+    # US01.6 (CA05). En ASCII, 72 caràcters són 72 bytes: el límit de bcrypt.
+    @field_validator("password")
+    @classmethod
+    def validate_password_ascii(cls, password: str) -> str:
+        if not password.isascii():
+            raise ValueError("La contraseña solo puede contener caracteres ASCII")
+        return password
 
 
 

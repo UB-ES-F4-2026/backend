@@ -3,13 +3,15 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.schemas.text import StorableText
+
 
 class PromotingEntityRegistration(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    legal_name: str = Field(min_length=1, max_length=255)
+    legal_name: StorableText = Field(min_length=1, max_length=255)
     founding_year: int | None = Field(default=None, ge=1000, le=9999)
-    location: str | None = Field(default=None, max_length=255)
+    location: StorableText | None = Field(default=None, max_length=255)
 
     @field_validator("founding_year")
     @classmethod
@@ -20,7 +22,7 @@ class PromotingEntityRegistration(BaseModel):
 
 
 class PromotingEntityCreate(PromotingEntityRegistration):
-    image_url: str | None = Field(default=None, max_length=2048)
+    image_url: StorableText | None = Field(default=None, max_length=2048)
     experience_years: int | None = Field(default=None, ge=0)
 
 

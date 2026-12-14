@@ -2,9 +2,11 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.api.errors import validation_error_response
 from app.api.routes import (
     announcements,
     auth,
@@ -27,6 +29,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Fintech API", version="0.1.0", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+app.add_exception_handler(RequestValidationError, validation_error_response)
 app.include_router(announcements.router)
 app.include_router(auth.router)
 app.include_router(commitments.router)
