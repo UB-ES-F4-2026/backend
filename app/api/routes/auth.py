@@ -1,9 +1,12 @@
 """Register, log in and fetch the logged-in user."""
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import CurrentUser, DbSession
+from app.core.moderation import has_pending_activities
 from app.core.security import (
     DUMMY_HASH,
     SESSION_COOKIE,
@@ -16,7 +19,7 @@ from app.models.promoting_entity import PromotingEntity
 from app.models.session import UserSession
 from app.models.user import User
 from app.models.wallet import Wallet
-from app.schemas.auth import LoginRequest, RegisterRequest, UserRead
+from app.schemas.auth import LoginRequest, RegisterRequest, UserMeRead, UserRead
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -94,6 +97,10 @@ def logout(
     )
 
 
-@router.get("/me", response_model=UserRead)
-def me(user: CurrentUser) -> User:
-    return user
+@router.get("/me", response_model=UserMeRead)
+def me(user: CurrentUser, db: DbSession) -> UserMeRead:
+    result = UserMeRead.model_validate(user)
+    # Només es consulta per als moderadors: la resta no veu el panell.
+    if user.is_moderator:
+        result.has_pending_moderation = has_pending_activities(db, datetime.now(UTC))
+    return result

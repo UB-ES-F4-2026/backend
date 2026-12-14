@@ -4,7 +4,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import CurrentUser, DbSession
-from app.models.opportunity import Opportunity
+from app.models.opportunity import Opportunity, OpportunityStatus
 from app.models.promoting_entity import PromotingEntity
 from app.schemas.promoting_entity import PromotingEntityCreate, PromotingEntityRead
 
@@ -17,6 +17,8 @@ published_projects_count = (
     .where(
         Opportunity.user_id == PromotingEntity.user_id,
         Opportunity.date_published.is_not(None),
+        # Una cancelada ya no consta como proyecto, igual que en «Mis oportunidades».
+        Opportunity.status != OpportunityStatus.CANCELLED,
     )
     .correlate(PromotingEntity)
     .scalar_subquery()

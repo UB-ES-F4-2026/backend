@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     Enum as SqlEnum,
     ForeignKey,
+    Integer,
     String,
     Text,
     func,
@@ -34,6 +35,8 @@ class OpportunityStatus(str, Enum):
     PUBLISHED = "published"
     REJECTED = "rejected"
     CLOSED = "closed"
+    # L'entitat l'ha cancel·lada abans de rebre fons d'altres inversors (US06.2).
+    CANCELLED = "cancelled"
 
 
 class Opportunity(Base):
@@ -54,6 +57,13 @@ class Opportunity(Base):
         CheckConstraint(
             "(status = 'closed') = (date_closed IS NOT NULL)",
             name="closed_status_matches_date_closed",
+        ),
+        CheckConstraint("version >= 1", name="version_positive"),
+        # Qui ha decidit la revisió, sempre amb la data; la data es conserva si el
+        # compte del moderador s'esborra.
+        CheckConstraint(
+            "reviewed_by_id IS NULL OR reviewed_at IS NOT NULL",
+            name="reviewer_requires_reviewed_at",
         ),
     )
 
@@ -94,6 +104,20 @@ class Opportunity(Base):
         DateTime(timezone=True), nullable=True
     )
     date_closed: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # La #148 informarà aquesta data dins de la transacció de compleció.
+    acquisition_completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Versió de la proposta (US07.1): augmenta amb cada edició del promotor que canvia
+    # alguna cosa. El moderador decideix sobre la versió que ha consultat.
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    # Decisió de la revisió (US07.1): moderador i moment en què s'ha aprovat o rebutjat.
+    reviewed_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(

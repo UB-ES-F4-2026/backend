@@ -19,6 +19,14 @@ class PasswordSecurityTest(unittest.TestCase):
         self.assertTrue(verify_password("Correct horse battery staple", hashed_password))
         self.assertFalse(verify_password("incorrect password", hashed_password))
 
+    def test_verify_password_handles_the_72_byte_limit(self):
+        hashed_password = hash_password("ñ" * 36)
+
+        self.assertTrue(verify_password("ñ" * 36, hashed_password))
+        for password in ("ñ" * 36 + "a", "ñ" * 40, "a" * 73):
+            with self.subTest(password=password):
+                self.assertFalse(verify_password(password, hashed_password))
+
 
 class SessionTokenSecurityTest(unittest.TestCase):
     def test_generated_tokens_are_url_safe_and_unique(self):

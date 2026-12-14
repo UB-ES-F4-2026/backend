@@ -182,6 +182,31 @@ servei escala horitzontalment o necessita emmagatzematge distribuït, la capa
 d'emmagatzematge s'haurà de substituir per MinIO/S3 sense modificar el
 contracte multipart ni les claus desades a la base de dades.
 
+### Moderadors
+
+El panell de moderació només és accessible als comptes moderadors. Cap ruta de
+l'API pot concedir aquesta condició: es desa a la columna `users.is_moderator`
+i només es canvia amb una ordre que s'executa dins del contenidor del backend,
+de manera que la decideix qui té accés a la màquina.
+
+Amb el backend en marxa i l'usuari ja registrat, des de `backend`:
+
+```bash
+docker compose exec backend python -m app.moderators grant correu@example.com
+```
+
+```bash
+docker compose exec backend python -m app.moderators revoke correu@example.com
+```
+
+```bash
+docker compose exec backend python -m app.moderators list
+```
+
+`grant` i `revoke` acaben amb error si el correu no correspon a cap usuari
+registrat. El canvi té efecte a la petició següent de l'usuari, sense que hagi
+de tornar a iniciar sessió.
+
 ## 6. Com funciona la configuració: ports i credencials
 
 La configuració local es defineix a `backend/.env`, que no es puja a Git. El pas per crear-lo és a l'apartat 3.
@@ -328,6 +353,7 @@ Si necessites ajuda, comparteix **el comandament executat, la carpeta des d'on l
 | `app/database.py` | Base dels models, motor i sessions de SQLAlchemy |
 | `app/model_registry.py`, `app/models/` | Descobriment i definició dels models |
 | `app/start.py` | Aplicació de migracions abans de l'arrencada |
+| `app/moderators.py` | Ordre per concedir, retirar i llistar moderadors |
 | `alembic/`, `alembic.ini` | Configuració i historial de migracions |
 | `docker/pgadmin/` | Configuració inicial de pgAdmin |
 | `tests/test_migrations.py` | Prova de migracions en una base temporal |

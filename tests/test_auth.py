@@ -10,7 +10,12 @@ from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
-from app.core.security import SESSION_COOKIE, generate_session_token, hash_session_token
+from app.core.security import (
+    SESSION_COOKIE,
+    generate_session_token,
+    hash_password,
+    hash_session_token,
+)
 from app.database import engine, get_db
 from app.main import app
 from app.models.promoting_entity import PromotingEntity
@@ -111,12 +116,18 @@ class AuthTest(unittest.TestCase):
         response = self.login(email.lower())
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["email"], email.lower())
+        self.assertNotIn("entity", response.json())
 
         # The client sends the cookie back on its own.
         response = self.client.get("/api/auth/me")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["email"], email.lower())
-        self.assertFalse(response.json()["is_promoter"])
+        me_body = response.json()
+        self.assertEqual(me_body["email"], email.lower())
+        self.assertEqual(me_body["first_name"], "Ana")
+        self.assertEqual(me_body["last_name"], "Example")
+        self.assertEqual(me_body["phone"], "+34612345678")
+        self.assertFalse(me_body["is_promoter"])
+        self.assertIsNone(me_body["entity"])
 
     def test_register_promoter_and_identify_account_after_login(self):
         email = self.new_email()
@@ -141,7 +152,16 @@ class AuthTest(unittest.TestCase):
         login = self.login(email)
         self.assertEqual(login.status_code, 200)
         self.assertTrue(login.json()["is_promoter"])
-        self.assertTrue(self.client.get("/api/auth/me").json()["is_promoter"])
+        me_body = self.client.get("/api/auth/me").json()
+        self.assertTrue(me_body["is_promoter"])
+        self.assertEqual(
+            me_body["entity"],
+            {
+                "legal_name": "Promocions SL",
+                "founding_year": 2018,
+                "location": "Barcelona",
+            },
+        )
 
     def test_register_promoter_without_optional_year_or_location(self):
         response = self.register(
@@ -157,6 +177,15 @@ class AuthTest(unittest.TestCase):
             self.assertIsNotNone(entity)
             self.assertIsNone(entity.founding_year)
             self.assertIsNone(entity.location)
+        self.login(response.json()["email"])
+        self.assertEqual(
+            self.client.get("/api/auth/me").json()["entity"],
+            {
+                "legal_name": "Promocions SL",
+                "founding_year": None,
+                "location": None,
+            },
+        )
 
     def test_register_promoter_requires_legal_name(self):
         for entity_data in ({}, {"legal_name": "   "}):
@@ -280,6 +309,40 @@ class AuthTest(unittest.TestCase):
     def test_login_rejects_password_longer_than_72_characters(self):
         response = self.login("nobody@example.com", "a" * 73)
         self.assertEqual(response.status_code, 422)
+
+    def test_register_rejects_non_ascii_password_without_creating_the_user(self):
+        for password in ("ñ" * 40, "ñ" * 36, "contraseña"):
+            with self.subTest(password=password):
+                email = self.new_email()
+                response = self.register(email, password)
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(response.json()["detail"][0]["loc"], ["body", "password"])
+                with self.Session() as db:
+                    self.assertIsNone(db.scalar(select(User).where(User.email == email)))
+
+    def test_register_and_login_with_72_ascii_characters(self):
+        email = self.new_email()
+        self.assertEqual(self.register(email, "a" * 72).status_code, 201)
+        self.assertEqual(self.login(email, "a" * 72).status_code, 200)
+
+    def test_login_with_password_over_72_bytes_is_unauthorized(self):
+        email = self.new_email()
+        self.assertEqual(self.register(email).status_code, 201)
+        for login_email in (email, self.new_email()):
+            with self.subTest(registered=login_email == email):
+                response = self.login(login_email, "ñ" * 40)
+                self.assertEqual(response.status_code, 401)
+                self.assertNotIn("set-cookie", response.headers)
+        self.assertEqual(self.sessions_of(email), [])
+
+    def test_login_still_works_for_accounts_with_a_non_ascii_password(self):
+        email = self.new_email()
+        self.assertEqual(self.register(email).status_code, 201)
+        with self.Session() as db:
+            user = db.scalar(select(User).where(User.email == email))
+            user.hashed_password = hash_password("contraseña")
+            db.commit()
+        self.assertEqual(self.login(email, "contraseña").status_code, 200)
 
     def test_register_rejects_phone_with_invalid_format(self):
         for phone in ("12345", "invalid-phone"):
