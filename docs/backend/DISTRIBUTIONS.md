@@ -191,6 +191,70 @@ els repartiments de l'oportunitat pròpia, del més recent al més antic, amb
 | 403 | `detail: A promoting entity is required` | El compte no té entitat promotora |
 | 404 | `detail: Opportunity not found` | Inexistent o d'una altra entitat |
 
-## Fora d'abast
+## Imports rebuts per l'inversor — US08.3
 
-Imports rebuts per l'inversor (#179).
+Contracte de «Mis inversiones» (backend #179, frontend #166).
+`GET /api/me/commitments`, amb cookie de sessió i `Cache-Control: no-store`:
+
+```json
+{
+  "summary": {
+    "total_committed_cents": 100000,
+    "commitments_count": 1,
+    "in_funding_count": 1,
+    "total_invested_cents": 200000,
+    "total_received_cents": 3100
+  },
+  "commitments": [
+    {
+      "id": 57, "amount_cents": 100000, "created_at": "2026-12-10T11:20:00Z",
+      "estimated_equity": "0.0333", "can_retire": true,
+      "opportunity": {"id": 41, "title": "Expansión de BioPack", "...": "..."}
+    }
+  ],
+  "investments": [
+    {
+      "opportunity": {
+        "id": 34, "title": "Residencial Poblenou", "type": "real_estate",
+        "funding_status": "funded", "target_amount_cents": 6000000,
+        "committed_cents": 6000000, "deadline": "2026-11-30T23:00:00Z", "is_public": true
+      },
+      "completed_at": "2026-11-01T10:00:00Z",
+      "estimated_equity": null,
+      "invested_cents": 200000,
+      "received_cents": 3100,
+      "contributions": [
+        {"id": 22, "amount_cents": 50000, "created_at": "2026-10-12T09:15:00Z"},
+        {"id": 19, "amount_cents": 150000, "created_at": "2026-10-03T17:40:00Z"}
+      ],
+      "distributions": [
+        {"id": 13, "amount_cents": 1550, "created_at": "2026-12-01T09:30:00Z"},
+        {"id": 12, "amount_cents": 1550, "created_at": "2026-11-03T16:00:00Z"}
+      ]
+    }
+  ]
+}
+```
+
+- `commitments`: només els compromisos reservats, un per aportació, com fins ara.
+  **Ja no inclou les inversions completades ni el camp `completed_at`.** No porta
+  cap dada de repartiments. `opportunity` té la mateixa forma a les dues llistes.
+- `investments`: una sola entrada per oportunitat amb l'adquisició completada,
+  de la completada més recent a la més antiga. Es pot identificar per `opportunity.id`.
+- `invested_cents`: suma de les inversions completades i no retirades, la mateixa
+  base amb què es calcula el repartiment. `estimated_equity` es calcula sobre aquest total.
+- `contributions`: les aportacions que formen la inversió, de la més recent a la més antiga.
+- `distributions`: els repartiments rebuts, del més recent al més antic. `amount_cents`
+  és la part de l'usuari, mai el total repartit. `created_at` porta data i hora: es
+  mostren totes dues.
+- `received_cents`: suma de `distributions`. Sense repartiments, `0` i `[]`.
+- Un repartiment en què a l'usuari li han correspost 0 cèntims no hi apareix.
+- L'entitat que ha invertit en una oportunitat pròpia hi veu només la seva part.
+- `commitments_count` i `in_funding_count` compten compromisos reservats;
+  `total_invested_cents` i `total_received_cents` sumen totes les `investments`.
+- L'estat buit de «Mis inversiones» és quan les dues llistes són buides.
+
+Sense sessió o caducada, `401` amb `detail: Invalid or missing session`.
+
+**Ordre de publicació:** el frontend anterior a la #166 només llegeix `commitments`
+i deixaria de mostrar les inversions completades. S'han de publicar alhora.

@@ -74,11 +74,13 @@ amb zona horària i restricció que impedeix estar retirat i completat alhora.
 Les reserves existents queden a NULL. Downgrade elimina restricció i columna;
 perd la data de compleció, però conserva els registres financers.
 
-GET /api/me/commitments conserva les inversions completades amb el camp
-additiu completed_at. No es poden retirar. total_committed_cents només suma
-les reserves no completades i continua concordant amb Mi saldo.
-commitments_count inclou totes les inversions no retirades; funding_status
-continua descrivint el finançament i completed_at descriu la inversió completada.
+GET /api/me/commitments conserva les inversions completades a investments, una
+per oportunitat, i només deixa a commitments els compromisos reservats
+(US08.3, vegeu [DISTRIBUTIONS.md](DISTRIBUTIONS.md#imports-rebuts-per-linversor--us083)).
+No es poden retirar. total_committed_cents només suma les reserves no completades
+i continua concordant amb Mi saldo. commitments_count només compta els compromisos
+reservats; funding_status continua descrivint el finançament i completed_at
+descriu la inversió completada.
 La regla de la #147 ja elimina les completades de la llista i del panell.
 
 ## Proves i seed
