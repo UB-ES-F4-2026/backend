@@ -65,6 +65,12 @@ Qualsevol excepció nova s'ha de justificar i revisar; una credencial real
 exposada requereix revocació, no una excepció. No es canvien les proteccions
 de branca: on `required-checks` és obligatori, aquests controls també ho són.
 
+El panell `qa-reports` recull els estats dels jobs de seguretat i l'artefacte
+`backend-dependency-audit`. El darrer pas de `required-checks` avisa el seu
+workflow `collect.yml`, també si les comprovacions fallen, amb el secret
+existent `QA_REPORTS_TOKEN`. Sense aquest secret l'avís s'omet; es pot llançar
+la recollida manualment. Aquest avís no altera el resultat dels controls.
+
 ## Tests
 
 Para probarlo en local, abre Docker Desktop y ejecuta desde `backend`:
