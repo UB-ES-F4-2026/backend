@@ -237,13 +237,20 @@ class EmptyStateTest(PromoterOpportunitiesTestCase):
 
         self.assertEqual(self.get_ok(cookie), {"summary": EMPTY_SUMMARY, "opportunities": []})
 
-    def test_an_entity_with_only_rejected_opportunities_gets_the_empty_state(self):
+    def test_rejected_opportunities_are_listed_but_not_counted(self):
+        """US07.1: el promotor veu la rebutjada, que no és publicada ni pendent de revisió."""
         user_id, cookie = self.create_user()
-        self.create_opportunity(
+        opportunity_id = self.create_opportunity(
             user_id, status=OpportunityStatus.REJECTED, date_published=None, committed_cents=500_00
         )
 
-        self.assertEqual(self.get_ok(cookie), {"summary": EMPTY_SUMMARY, "opportunities": []})
+        body = self.get_ok(cookie)
+
+        self.assertEqual(body["summary"], EMPTY_SUMMARY)
+        self.assertEqual(
+            [(item["id"], item["funding_status"]) for item in body["opportunities"]],
+            [(opportunity_id, "rejected")],
+        )
 
 
 class ListTest(PromoterOpportunitiesTestCase):
@@ -376,12 +383,26 @@ class ListTest(PromoterOpportunitiesTestCase):
         self.assertFalse(item["is_public"])
         self.assertEqual(self.client.get(f"/api/opportunities/{opportunity_id}").status_code, 404)
 
-    def test_never_published_rejected_opportunities_are_not_listed(self):
+    def test_never_published_rejected_opportunities_are_listed_as_rejected(self):
+        """US07.1: la rebutjada en revisió surt amb el seu estat, sense detall públic ni gestió."""
         user_id, cookie = self.create_user()
         published = self.create_opportunity(user_id)
-        self.create_opportunity(user_id, status=OpportunityStatus.REJECTED, date_published=None)
+        rejected = self.create_opportunity(
+            user_id, status=OpportunityStatus.REJECTED, date_published=None
+        )
 
-        self.assertEqual(self.listed_ids(cookie), [published])
+        items = {item["id"]: item for item in self.get_ok(cookie)["opportunities"]}
+
+        self.assertEqual(set(items), {published, rejected})
+        self.assertEqual(
+            (
+                items[rejected]["funding_status"],
+                items[rejected]["is_public"],
+                items[rejected]["can_manage"],
+                items[rejected]["can_publish_announcements"],
+            ),
+            ("rejected", False, False, False),
+        )
 
 
 class InvestorsCountTest(PromoterOpportunitiesTestCase):
