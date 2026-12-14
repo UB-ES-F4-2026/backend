@@ -10,6 +10,7 @@ from app.models.opportunity import OpportunityStatus, OpportunityType
 from app.models.business_opportunity import BusinessPhase, BusinessSector
 from app.models.real_estate_opportunity import AssetType, IntendedUse, RealEstatePurpose
 from app.schemas.promoting_entity import PromotingEntityRead
+from app.schemas.text import StorableText
 from app.schemas.wallet import MAX_SAFE_CENTS
 
 # Import en cèntims: enter positiu que JavaScript pot representar sense pèrdua.
@@ -61,9 +62,9 @@ class OpportunityRead(BaseModel):
         return self
 
 class OpportunityLocationCreate(BaseModel):
-    municipality: str = Field(min_length=1, max_length=100)
-    province: str = Field(min_length=1, max_length=100)
-    country: str = Field(min_length=1, max_length=100)
+    municipality: StorableText = Field(min_length=1, max_length=100)
+    province: StorableText = Field(min_length=1, max_length=100)
+    country: StorableText = Field(min_length=1, max_length=100)
 
     @field_validator("municipality", "province", "country")
     @classmethod
@@ -125,8 +126,8 @@ class BusinessOpportunityCreate(BaseModel):
 
 class OpportunityCreate(BaseModel):
     type: OpportunityType
-    title: str = Field(min_length=1, max_length=255)
-    description: str = Field(min_length=1)
+    title: StorableText = Field(min_length=1, max_length=255)
+    description: StorableText = Field(min_length=1)
     location: OpportunityLocationCreate
     target_amount_cents: AmountCents
     minimum_contribution_cents: AmountCents
@@ -222,8 +223,8 @@ class OpportunityUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    title: str | None = Field(default=None, min_length=1, max_length=255)
-    description: str | None = Field(default=None, min_length=1)
+    title: StorableText | None = Field(default=None, min_length=1, max_length=255)
+    description: StorableText | None = Field(default=None, min_length=1)
     location: OpportunityLocationUpdate | None = None
     target_amount_cents: AmountCents | None = None
     minimum_contribution_cents: AmountCents | None = None
