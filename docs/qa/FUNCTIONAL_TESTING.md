@@ -32,6 +32,8 @@ funcionals importen tres coses:
   `promotora.flujos.e2e` són de només lectura: els fluxos que escriuen
   registren el seu propi usuari.
 - Cada oportunitat de `promotora.flujos.e2e` pertany a un sol flux.
+- A US07.1, cada flux crea el seu promotor, saldo i propostes; la moderadora
+  només decideix aquestes propostes i no modifica oportunitats del seed.
 - El seed acaba amb una autocomprovació (`verify_e2e_data`): si les dades no
   són les que esperen els fluxos, falla el seed i no Playwright.
 
