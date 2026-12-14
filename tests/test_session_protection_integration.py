@@ -9,6 +9,7 @@ import unittest
 
 from app.core.security import SESSION_COOKIE, hash_session_token
 from integration_support import (
+    NO_INVESTMENTS,
     UNAUTHORIZED,
     VALID_IBAN,
     IntegrationTestCase,
@@ -166,8 +167,10 @@ class SessionProtectionTest(IntegrationTestCase):
                     "total_committed_cents": 0,
                     "commitments_count": 0,
                     "in_funding_count": 0,
+                    **NO_INVESTMENTS,
                 },
                 "commitments": [],
+                "investments": [],
             },
         )
         # L'altre dispositiu de la primera persona continua veient les seves dades.

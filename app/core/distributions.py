@@ -1,4 +1,4 @@
-"""Repartir fons entre els inversors d'una oportunitat (US08.1).
+"""Repartir fons entre els inversors d'una oportunitat (US08.1) i consultar-ne els imports.
 
 Cap funció d'aquest mòdul fa `commit()`: la transacció és de qui les crida, que
 també tradueix les excepcions a la resposta HTTP que li correspongui.
@@ -48,6 +48,81 @@ def accepts_distributions(opportunity: Opportunity) -> bool:
     return opportunity.acquisition_completed_at is not None
 
 
+def is_completed_investment(commitment: Commitment) -> bool:
+    """Només compten les inversions completades i no retirades."""
+    return commitment.completed_at is not None and commitment.retired_at is None
+
+
+@dataclass(frozen=True)
+class CompletedInvestment:
+    """Totes les aportacions completades d'un compte en una oportunitat (US08.3)."""
+
+    opportunity_id: int
+    # De la més recent a la més antiga.
+    contributions: list[Commitment]
+
+    @property
+    def invested_cents(self) -> int:
+        return sum(commitment.amount_cents for commitment in self.contributions)
+
+    @property
+    def completed_at(self) -> datetime:
+        return max(commitment.completed_at for commitment in self.contributions)
+
+
+def completed_investments(commitments: Iterable[Commitment]) -> list[CompletedInvestment]:
+    """Agrupa per oportunitat les inversions completades d'un sol compte.
+
+    Els repartiments es calculen per compte i oportunitat, no per aportació. Les
+    inversions van de l'adquisició completada més recent a la més antiga.
+    """
+    grouped: dict[int, list[Commitment]] = {}
+    for commitment in commitments:
+        if is_completed_investment(commitment):
+            grouped.setdefault(commitment.opportunity_id, []).append(commitment)
+    investments = [
+        CompletedInvestment(
+            opportunity_id=opportunity_id,
+            contributions=sorted(
+                contributions, key=lambda item: (item.created_at, item.id), reverse=True
+            ),
+        )
+        for opportunity_id, contributions in grouped.items()
+    ]
+    return sorted(
+        investments, key=lambda item: (item.completed_at, item.opportunity_id), reverse=True
+    )
+
+
+@dataclass(frozen=True)
+class ReceivedDistribution:
+    """Part d'un repartiment que ha correspost a un compte, sense el total repartit."""
+
+    id: int
+    amount_cents: int
+    created_at: datetime
+
+
+def received_distributions(db: Session, user_id: int) -> dict[int, list[ReceivedDistribution]]:
+    """Imports rebuts pel compte, per oportunitat i del més recent al més antic (US08.3)."""
+    rows = db.execute(
+        select(
+            Distribution.opportunity_id,
+            Distribution.id,
+            DistributionShare.amount_cents,
+            Distribution.created_at,
+        )
+        .join(Distribution, Distribution.id == DistributionShare.distribution_id)
+        .where(DistributionShare.user_id == user_id)
+        .order_by(Distribution.created_at.desc(), Distribution.id.desc())
+    )
+    received: dict[int, list[ReceivedDistribution]] = {}
+    for opportunity_id, distribution_id, amount_cents, created_at in rows:
+        received.setdefault(opportunity_id, []).append(
+            ReceivedDistribution(distribution_id, amount_cents, created_at)
+        )
+    return received
+
 # Total repartit a l'oportunitat, 0 si encara no n'hi ha cap (US08.2). La suma de
 # PostgreSQL és `numeric`: es torna a enter perquè l'API no hi posi decimals.
 distributed_cents = (
@@ -68,7 +143,6 @@ def opportunity_distributions(db: Session, opportunity_id: int) -> list[Distribu
         )
     )
 
-
 def invested_amounts(commitments: Iterable[Commitment]) -> dict[int, int]:
     """Total invertit per compte, ordenat per la inversió completada més antiga.
 
@@ -76,11 +150,7 @@ def invested_amounts(commitments: Iterable[Commitment]) -> dict[int, int]:
     adquisició, totes les inversions reben la mateixa `completed_at`: l'ordre
     entre elles el decideix el moment en què es va fer cada aportació.
     """
-    completed = [
-        commitment
-        for commitment in commitments
-        if commitment.completed_at is not None and commitment.retired_at is None
-    ]
+    completed = [item for item in commitments if is_completed_investment(item)]
     completed.sort(key=lambda item: (item.completed_at, item.created_at, item.id))
     amounts: dict[int, int] = {}
     for commitment in completed:

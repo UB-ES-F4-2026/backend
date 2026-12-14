@@ -16,6 +16,7 @@ from sqlalchemy import create_engine, text
 
 from integration_support import (
     COMMITMENT_NOT_AVAILABLE,
+    NO_INVESTMENTS,
     THREAD_TIMEOUT,
     UNAUTHORIZED,
     Actor,
@@ -143,8 +144,10 @@ class RetireCommitmentTest(RetirementTestCase):
                     "total_committed_cents": 0,
                     "commitments_count": 0,
                     "in_funding_count": 0,
+                    **NO_INVESTMENTS,
                 },
                 "commitments": [],
+                "investments": [],
             },
         )
         detail = self.anonymous.get(f"/api/opportunities/{opportunity_id}").json()

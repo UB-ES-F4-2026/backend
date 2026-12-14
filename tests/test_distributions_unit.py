@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from app.core.distributions import (
     accepts_distributions,
+    completed_investments,
     invested_amounts,
     split_proportionally,
 )
@@ -28,6 +29,47 @@ def commitment(commitment_id, user_id, amount_cents, **changes):
         retired_at=None,
     )
     return SimpleNamespace(**(values | changes))
+
+
+class CompletedInvestmentsTest(unittest.TestCase):
+    """Inversions d'un sol compte agrupades per oportunitat (US08.3)."""
+
+    def test_groups_the_contributions_of_each_opportunity_from_newest_to_oldest(self):
+        later = NOW + timedelta(days=1)
+        rows = [
+            commitment(1, 10, 2_000, opportunity_id=7, created_at=NOW - timedelta(days=2)),
+            commitment(2, 10, 900, opportunity_id=8, completed_at=later),
+            commitment(3, 10, 3_000, opportunity_id=7, created_at=NOW - timedelta(days=1)),
+            # Mateix instant que l'anterior: decideix l'identificador.
+            commitment(4, 10, 500, opportunity_id=7, created_at=NOW - timedelta(days=1)),
+        ]
+        investments = completed_investments(rows)
+        self.assertEqual(
+            [
+                (item.opportunity_id, item.invested_cents, [row.id for row in item.contributions])
+                for item in investments
+            ],
+            # Primer la de l'adquisició completada més recent.
+            [(8, 900, [2]), (7, 5_500, [4, 3, 1])],
+        )
+        self.assertEqual([item.completed_at for item in investments], [later, NOW])
+
+    def test_invested_total_matches_the_one_used_to_distribute(self):
+        rows = [
+            commitment(1, 10, 2_000, opportunity_id=7),
+            commitment(2, 10, 3_000, opportunity_id=7),
+            commitment(3, 10, 900, opportunity_id=7, completed_at=None, retired_at=NOW),
+        ]
+        (investment,) = completed_investments(rows)
+        self.assertEqual(invested_amounts(rows), {10: investment.invested_cents})
+
+    def test_reserved_and_retired_commitments_are_not_investments(self):
+        rows = [
+            commitment(1, 10, 900, opportunity_id=7, completed_at=None),
+            commitment(2, 10, 900, opportunity_id=8, completed_at=None, retired_at=NOW),
+        ]
+        self.assertEqual(completed_investments(rows), [])
+        self.assertEqual(completed_investments([]), [])
 
 
 class InvestedAmountsTest(unittest.TestCase):

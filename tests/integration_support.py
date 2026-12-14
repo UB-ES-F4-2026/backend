@@ -57,6 +57,8 @@ INSUFFICIENT_FUNDS = {"detail": "Insufficient funds"}
 COMMITMENT_NOT_AVAILABLE = {"detail": "Opportunity not available"}
 NOT_ACCEPTED = {"detail": "Opportunity no longer accepts this contribution"}
 DETAIL_NOT_AVAILABLE = {"detail": "Oportunidad no disponible"}
+# Part del resum de «Mis inversiones» de qui no té cap inversió completada.
+NO_INVESTMENTS = {"total_invested_cents": 0, "total_received_cents": 0}
 
 
 @dataclass(frozen=True)

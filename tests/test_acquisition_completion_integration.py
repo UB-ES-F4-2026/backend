@@ -121,11 +121,12 @@ class AcquisitionCompletionTest(IntegrationTestCase):
                     (before[actor.id][0], before[actor.id][1] - amount),
                 )
                 data = actor.client.get("/api/me/commitments").json()
-                rows = [c for c in data["commitments"] if c["opportunity"]["id"] == oid]
-                self.assertTrue(rows)
-                self.assertTrue(
-                    all(c["completed_at"] and not c["can_retire"] for c in rows)
-                )
+                self.assertNotIn(oid, [c["opportunity"]["id"] for c in data["commitments"]])
+                (investment,) = [
+                    i for i in data["investments"] if i["opportunity"]["id"] == oid
+                ]
+                self.assertTrue(investment["completed_at"])
+                self.assertEqual(investment["invested_cents"], amount)
                 self.assertEqual(
                     data["summary"]["total_committed_cents"], self.balances(actor.id)[1]
                 )
