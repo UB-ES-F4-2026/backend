@@ -1,10 +1,17 @@
 """Acreditacions atòmiques de pagaments Stripe confirmats."""
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.wallet import Wallet
 from app.models.wallet_deposit import WalletDeposit
+
+USER_FOREIGN_KEY = "fk_wallet_deposits_user_id_users"
+
+
+class UnknownDepositUser(Exception):
+    """El pagament és d'un usuari que no existeix; cal desfer la transacció."""
 
 
 def credit_stripe_deposit(
@@ -17,18 +24,24 @@ def credit_stripe_deposit(
     currency: str,
 ) -> bool:
     """Registra i acredita un pagament una única vegada en la transacció rebuda."""
-    deposit_id = db.scalar(
-        insert(WalletDeposit)
-        .values(
-            stripe_event_id=stripe_event_id,
-            stripe_payment_intent_id=stripe_payment_intent_id,
-            user_id=user_id,
-            amount_cents=amount_cents,
-            currency=currency,
+    try:
+        deposit_id = db.scalar(
+            insert(WalletDeposit)
+            .values(
+                stripe_event_id=stripe_event_id,
+                stripe_payment_intent_id=stripe_payment_intent_id,
+                user_id=user_id,
+                amount_cents=amount_cents,
+                currency=currency,
+            )
+            .on_conflict_do_nothing()
+            .returning(WalletDeposit.id)
         )
-        .on_conflict_do_nothing()
-        .returning(WalletDeposit.id)
-    )
+    except IntegrityError as error:
+        # `on_conflict_do_nothing` només absorbeix els duplicats, no la clau forana.
+        if error.orig.diag.constraint_name == USER_FOREIGN_KEY:
+            raise UnknownDepositUser from error
+        raise
     if deposit_id is None:
         return False
 
