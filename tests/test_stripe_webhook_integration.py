@@ -7,9 +7,12 @@ import json
 import time
 import unittest
 
-from sqlalchemy import delete
+from fastapi.testclient import TestClient
+from sqlalchemy import delete, func, select, text
 
+from app.main import app
 from app.models.wallet import Wallet
+from app.models.wallet_deposit import WalletDeposit
 from integration_support import (
     IntegrationTestCase,
     payment_event,
@@ -31,6 +34,26 @@ class SignedStripeWebhookTest(IntegrationTestCase):
     def assert_nothing_credited(self):
         self.assertEqual(self.balances(self.user.id), (0, 0))
         self.assertEqual(self.deposits(self.user.id), [])
+
+    def money_state(self) -> tuple[int, list[tuple]]:
+        """Ingressos i saldos de tota la base: un usuari inexistent no en té de propis."""
+        with self.Session() as db:
+            deposits = db.scalar(select(func.count()).select_from(WalletDeposit))
+            wallets = db.execute(
+                select(Wallet.user_id, Wallet.available_cents, Wallet.committed_cents)
+                .order_by(Wallet.user_id)
+            )
+            return deposits, [tuple(wallet) for wallet in wallets]
+
+    def assert_rejected_without_effects(self, event):
+        before = self.money_state()
+
+        with self.assertLogs("app.api.routes.webhooks", "ERROR") as logs:
+            response = self.post_event(event)
+
+        self.assertEqual((response.status_code, response.json()), (400, INVALID_PAYMENT))
+        self.assertEqual(self.money_state(), before)
+        return logs.output
 
     def test_event_with_a_valid_signature_credits_the_wallet(self):
         event = payment_event(self.user.id, 5_000)
@@ -128,6 +151,100 @@ class SignedStripeWebhookTest(IntegrationTestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(response.json(), INVALID_PAYMENT)
                 self.assert_nothing_credited()
+
+    def test_payment_of_an_unknown_user_is_rejected_without_crediting(self):
+        event = payment_event(999_999_999, 5_000)
+
+        (log,) = self.assert_rejected_without_effects(event)
+
+        # El pagament es pot haver cobrat: ha de quedar rastre per localitzar-lo.
+        self.assertIn(event["id"], log)
+        self.assertIn(event["data"]["object"]["id"], log)
+        self.assertIn("unknown user", log)
+        # La transacció s'ha desfet: el mateix pagament, corregit, encara s'acredita.
+        event["data"]["object"]["metadata"]["user_id"] = str(self.user.id)
+        self.assertEqual(self.post_event(event).json(), {"status": "success"})
+        self.assertEqual(self.balances(self.user.id), (5_000, 0))
+
+    def test_signed_body_with_an_unexpected_shape_is_rejected(self):
+        event = payment_event(self.user.id, 5_000)
+        without_data = {key: value for key, value in event.items() if key != "data"}
+        cases = {
+            "data null": {**event, "data": None},
+            "data list": {**event, "data": []},
+            "data text": {**event, "data": "abc"},
+            "no data": without_data,
+            "payment intent null": {**event, "data": {"object": None}},
+            "payment intent list": {**event, "data": {"object": [1]}},
+            "metadata text": payment_event(self.user.id, 5_000, metadata="abc"),
+            "metadata list": payment_event(self.user.id, 5_000, metadata=[1]),
+            "body empty list": b"[]",
+            "body list": b"[1]",
+            "body text": b'"abc"',
+            "body null": b"null",
+            "body number": b"5",
+        }
+
+        for name, body in cases.items():
+            with self.subTest(name):
+                self.assert_rejected_without_effects(body)
+
+        self.deposit(self.user.id, 5_000)
+        self.assertEqual(self.balances(self.user.id), (5_000, 0))
+
+    def test_values_the_database_cannot_store_are_rejected(self):
+        user_id = self.user.id
+        cases = {
+            "user id zero": payment_event(0, 5_000),
+            "user id over int32": payment_event(2**31, 5_000),
+            "user id over int64": payment_event(10**30, 5_000),
+            "amount over int64": payment_event(user_id, 10**30),
+            "infinite amount": payment_event(user_id, 5_000, amount_received=float("inf")),
+            "fractional amount": payment_event(user_id, 5_000, amount_received=5_000.9),
+            "currency number": payment_event(user_id, 5_000, currency=5),
+            "currency list": payment_event(user_id, 5_000, currency=["eur"]),
+        }
+        bad_ids = {
+            "number": 5,
+            "object": {"a": 1},
+            "list": ["a"],
+            "too long": "e" * 256,
+            "NUL": "e\0",
+            "invalid Unicode": "\ud800",
+        }
+        for name, bad_id in bad_ids.items():
+            cases[f"event id {name}"] = {**payment_event(user_id, 5_000), "id": bad_id}
+            cases[f"payment intent id {name}"] = payment_event(user_id, 5_000, id=bad_id)
+
+        for name, event in cases.items():
+            with self.subTest(name):
+                self.assert_rejected_without_effects(event)
+
+    def test_unsigned_unexpected_body_is_rejected_by_its_signature(self):
+        response = self.post_event(b"[]", signature="test_signature")
+
+        self.assertEqual((response.status_code, response.json()), (400, INVALID_SIGNATURE))
+
+    def test_unexpected_database_error_is_not_reported_as_invalid_payment(self):
+        # Una restricció que només existeix aquí fa fallar la mateixa inserció per un
+        # motiu que no és l'usuari: ha de continuar sent un 500 visible.
+        def execute(statement: str) -> None:
+            with self.isolated.begin() as connection:
+                connection.execute(text(statement))
+
+        execute(
+            "ALTER TABLE wallet_deposits ADD CONSTRAINT test_only "
+            "CHECK (amount_cents <> 5001) NOT VALID"
+        )
+        self.addCleanup(execute, "ALTER TABLE wallet_deposits DROP CONSTRAINT test_only")
+        client = TestClient(
+            app, base_url="https://testserver", raise_server_exceptions=False
+        )
+
+        response = self.post_event(payment_event(self.user.id, 5_001), client=client)
+
+        self.assertEqual(response.status_code, 500)
+        self.assert_nothing_credited()
 
     def test_other_signed_events_are_acknowledged_without_crediting(self):
         # Un pagament fallit porta les mateixes dades que un de confirmat, però no acredita.
