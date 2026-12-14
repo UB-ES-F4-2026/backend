@@ -2,22 +2,32 @@
 
 ## Decisions i abast
 
-Acordades amb el PO en revisar la història (14/12/2026):
+De la història (US07.1):
 
-- **Rebutjar retorna l'aportació inicial.** L'import reservat torna al saldo
-  disponible del promotor dins la mateixa transacció que el rebuig i una sola
-  vegada, com la cancel·lació de la US06.2. Si no, quedaria reservat per sempre:
-  l'aportació inicial no es pot retirar i una oportunitat rebutjada ja no es pot
-  cancel·lar ni editar.
-- **Rebuig sense motiu.** El motiu queda fora d'abast.
-- **Una oportunitat amb el termini vençut no es pot aprovar**, només rebutjar:
-  publicar-la la mostraria directament com a «Plazo finalizado».
-- **Només un canvi real del promotor invalida la decisió**: dades, imatges o
-  aportació inicial. Desar sense canvis no canvia la versió.
-- **La decisió és definitiva.** Una rebutjada no es pot tornar a enviar a revisió.
+- **Rebutjar retorna l'aportació inicial** (criteri 6). L'import reservat torna
+  al saldo disponible del promotor dins la mateixa transacció que el rebuig i una
+  sola vegada, com la cancel·lació de la US06.2. Si no, quedaria reservat per
+  sempre: l'aportació inicial no es pot retirar i una oportunitat rebutjada ja
+  no es pot cancel·lar ni editar.
+- **Una oportunitat amb el termini vençut no es pot aprovar**, només rebutjar
+  (criteri 10): publicar-la la mostraria directament com a «Plazo finalizado».
+- **La decisió és definitiva.** Una rebutjada no es pot editar, cancel·lar ni
+  tornar a enviar a revisió: les rutes corresponents responen `409` (vegeu
+  [Decisió definitiva](#decisió-definitiva)).
 - **«Mis oportunidades» llista les rebutjades** amb `funding_status` `rejected`
-  (criteri 8). Abans les que no s'havien arribat a publicar no hi sortien; ara
+  (criteri 6). Abans les que no s'havien arribat a publicar no hi sortien; ara
   hi surten, però no compten com a publicades ni com a pendents de revisió.
+- **Rebuig sense motiu.** La història no en demana cap.
+
+D'implementació, on la història no entra en detall:
+
+- **La versió només augmenta quan l'edició canvia alguna cosa**: dades, imatges
+  o aportació inicial. Desar sense canvis no escriu res i no invalida la
+  decisió del moderador (criteri 9).
+- **Prioritat dels conflictes**: `not_pending`, després `opportunity_changed` i
+  finalment `deadline_passed` (vegeu la taula d'errors).
+- **La fitxa de moderació serveix qualsevol oportunitat**, no només les
+  pendents: la US07.2 hi consulta les adquisicions finançades.
 
 ## Contracte per al frontend
 
@@ -86,13 +96,13 @@ Errors:
 
 | Codi | Cos | Missatge del frontend |
 |---|---|---|
-| 401 | `{"detail": "Invalid or missing session"}` | Flux de sessió |
-| 403 | `{"detail": "Moderator required"}` | Sense missatge de permisos (criteris 18 i 19) |
-| 404 | `{"detail": "Opportunity not found"}` | «No se ha podido guardar la decisión. Inténtalo de nuevo.» |
-| 409 | `{"detail": "Opportunity is not pending review", "code": "not_pending"}` | «Esta oportunidad ya no está pendiente de revisión.» |
-| 409 | `{"detail": "Opportunity has changed", "code": "opportunity_changed"}` | «La oportunidad ha cambiado. Revisa los datos antes de continuar.» |
-| 409 | `{"detail": "Opportunity deadline has passed", "code": "deadline_passed"}` | «El plazo de esta oportunidad ya ha finalizado. No se puede publicar.» |
-| 422 | Validació de FastAPI/Pydantic | «No se ha podido guardar la decisión. Inténtalo de nuevo.» |
+| 401 | `{"detail": "Invalid or missing session"}` | Redirigeix a l'inici de sessió (criteri 12) |
+| 403 | `{"detail": "Moderator required"}` | Redirigeix a la pàgina d'inici, sense missatge de permisos (criteri 12) |
+| 404 | `{"detail": "Opportunity not found"}` | «No se ha podido guardar la decisión. Inténtalo de nuevo.» (criteri 11) |
+| 409 | `{"detail": "Opportunity is not pending review", "code": "not_pending"}` | «Esta oportunidad ya no está pendiente de revisión.» (criteri 8) |
+| 409 | `{"detail": "Opportunity has changed", "code": "opportunity_changed"}` | «La oportunidad ha cambiado. Revisa los datos antes de continuar.» (criteri 9) |
+| 409 | `{"detail": "Opportunity deadline has passed", "code": "deadline_passed"}` | «El plazo de esta oportunidad ya ha finalizado. No se puede publicar.» (criteri 10) |
+| 422 | Validació de FastAPI/Pydantic | «No se ha podido guardar la decisión. Inténtalo de nuevo.» (criteri 11) |
 
 Els conflictes porten `code`, com els de la US08.1: el frontend els distingeix
 pel codi, no pel text. Si se'n donen diversos, preval aquest ordre:
@@ -101,7 +111,21 @@ pel codi, no pel text. Si se'n donen diversos, preval aquest ordre:
 2. `opportunity_changed`: el promotor la pot haver editada per allargar el termini.
 3. `deadline_passed`: només en aprovar, quan `deadline <= ara`, com a `funding_status`.
 
-Un error inesperat retorna `500` sense dades internes i no deixa cap canvi.
+Un error inesperat retorna `500` sense dades internes i no deixa cap canvi: el
+frontend mostra el missatge de desar del criteri 11.
+
+### Decisió definitiva
+
+Una oportunitat rebutjada ja no és gestionable per a la US06.2 (`can_manage`
+és `false` a «Mis oportunidades»), i cap ruta no la torna a revisió:
+
+| Ruta | Resposta |
+|---|---|
+| `PATCH /api/opportunities/{id}` (editar) | `409` `{"detail": "Opportunity can no longer be modified"}` |
+| `POST /api/opportunities/{id}/cancel` | `409` `{"detail": "Opportunity can no longer be modified"}` |
+| `POST /api/moderation/opportunities/{id}/approve` o `/reject` | `409` `not_pending` |
+
+No hi ha cap ruta per tornar a enviar una proposta a revisió.
 
 ## Transacció i concurrència
 
@@ -157,7 +181,7 @@ aprovada o rebutjada deixa de comptar-hi sense cap canvi addicional.
   - aprovar i rebutjar, i l'aportació inicial (conservada en aprovar i retornada en rebutjar);
   - el termini vençut i la versió;
   - les decisions simultànies, i l'edició i la cancel·lació concurrents;
-  - els permisos, els cossos no vàlids i el rollback;
+  - el bloqueig d'una rebutjada, els permisos, els cossos no vàlids i el rollback;
   - el panell, i el revisor esborrat.
 - `tests/test_review_migration_integration.py`: valors per defecte, restriccions i downgrade.
 - `tests/test_promoter_opportunities.py`: les rebutjades es llisten però no compten.

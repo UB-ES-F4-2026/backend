@@ -355,16 +355,27 @@ class RejectTest(ReviewTestCase):
         )
 
     def test_the_decision_is_final(self):
-        opportunity_id = self.pending()
+        """Una rebutjada no es pot editar, cancel·lar ni tornar a revisar: tot respon 409."""
+        self.deposit(self.promoter.id, 30_000)
+        opportunity_id = self.pending(initial_contribution_cents=10_000)
         self.decide_ok("reject", opportunity_id)
+        before = self.review_snapshot(opportunity_id)
 
+        self.assertFalse(self.my_item(opportunity_id)["can_manage"])
         response = self.edit(self.promoter, opportunity_id, {"title": "Una altra proposta"})
         self.assertEqual((response.status_code, response.json()), (409, NOT_MANAGEABLE))
         response = self.promoter.client.post(
             f"/api/opportunities/{opportunity_id}/cancel", headers=self.promoter.headers
         )
         self.assertEqual((response.status_code, response.json()), (409, NOT_MANAGEABLE))
+        for decision in ("approve", "reject"):
+            with self.subTest(decision=decision):
+                self.conflict(self.decide(decision, opportunity_id, actor=self.moderator), NOT_PENDING)
+
+        self.assertEqual(self.review_snapshot(opportunity_id), before)
         self.assertEqual(self.stored(opportunity_id).status, OpportunityStatus.REJECTED)
+        # La cancel·lació no torna a abonar l'aportació que el rebuig ja ha retornat.
+        self.assertEqual(self.balances(self.promoter.id), (30_000, 0))
 
 
 class ModerationPanelTest(ReviewTestCase):
