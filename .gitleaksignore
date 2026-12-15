@@ -1,0 +1,10 @@
+# Excepcions revisades de l'historial; cada empremta limita commit, fitxer, regla i línia.
+# UUID d'idempotència d'exemple, compartit per la documentació i la prova unitària.
+d06cd9f0ef9cc93c2c46c34fec66975bb8b6e011:docs/backend/DISTRIBUTIONS.md:generic-api-key:8
+d06cd9f0ef9cc93c2c46c34fec66975bb8b6e011:tests/test_distributions_unit.py:generic-api-key:18
+# Clau PUBLICABLE de Stripe a la plantilla: és configuració pública del navegador.
+a6c0f1e981b1d8c8225d6f442115295d29351b13:.env.example:generic-api-key:22
+# Resposta fictícia del PaymentIntent simulat en una prova, sense crida a Stripe.
+a379961cbd51c533e3f41b47344be6a0534a9912:tests/test_stripe_wallet.py:generic-api-key:94
+# Fals positiu: la regla de curl interpreta «date -u» com a autenticació de curl.
+e21a396c106e3cf59b3d3bbfccec5ddf465ce3b3:scripts/first-deploy.sh:curl-auth-user:28

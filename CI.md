@@ -30,6 +30,47 @@ En PowerShell, cambia `"$PWD":/io:z` por `"${PWD}:/io"`. Para corregir automáti
 
 Si se actualiza la versión de Ruff, cámbiala a la vez en `ci.yml` y aquí.
 
+## Comprovacions de seguretat
+
+Els jobs `dependency-audit` i `secret-scan` formen part de `Backend required
+checks`. El job existent `lint` executa també `ruff check --select S app`:
+no es repeteixen els tests ni s'afegeix un segon linter. Les regles `S`
+analitzen l'aplicació, no els exemples ni els tests. L'única excepció és
+`S606` a `app/start.py`, que executa l'ordre de confiança del contenidor
+sense shell; queda documentada a `ruff.toml`.
+
+- `pip-audit==2.10.1` resol i audita `requirements.txt` amb Python 3.13 en un
+  contenidor temporal. Qualsevol vulnerabilitat coneguda o error de resolució
+  fa fallar el job. L'informe JSON es conserva com a artefacte, també si falla.
+- Gitleaks `8.30.1`, amb imatge fixada per digest, revisa tot l'historial
+  disponible (`fetch-depth: 0`, `--log-opts=--all`) i censura els valors.
+  `.gitleaksignore` només conté empremtes històriques revisades: UUID d'exemple,
+  respostes simulades, una clau publicable i un fals positiu de `curl`.
+  No s'exclouen directoris ni es toleren secrets nous.
+- Els escàners no modifiquen dependències, no reben secrets de GitHub i no
+  s'instal·len a la imatge de l'aplicació. No hi ha `continue-on-error`.
+
+Reproducció des de `backend/` (Bash, Docker en marxa):
+
+```bash
+docker run --rm -v "$PWD:/src:ro" -w /src ghcr.io/astral-sh/ruff:0.17.4 check --no-cache --select S app
+docker run --rm -v "$PWD:/src:ro" -w /src python:3.13-slim-bookworm sh -ec 'pip install --quiet pip-audit==2.10.1 && pip-audit -r requirements.txt --progress-spinner off'
+docker run --rm -v "$PWD:/src:ro" -w /src zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f git /src --redact --log-opts=--all --no-banner --verbose
+```
+
+En un worktree, cal muntar també el directori Git comú i definir `GIT_DIR` i
+`GIT_WORK_TREE` dins del contenidor; la CI fa servir un checkout normal.
+En PowerShell, el muntatge és `"${PWD}:/src:ro"`.
+Qualsevol excepció nova s'ha de justificar i revisar; una credencial real
+exposada requereix revocació, no una excepció. No es canvien les proteccions
+de branca: on `required-checks` és obligatori, aquests controls també ho són.
+
+El panell `qa-reports` recull els estats dels jobs de seguretat i l'artefacte
+`backend-dependency-audit`. El darrer pas de `required-checks` avisa el seu
+workflow `collect.yml`, també si les comprovacions fallen, amb el secret
+existent `QA_REPORTS_TOKEN`. Sense aquest secret l'avís s'omet; es pot llançar
+la recollida manualment. Aquest avís no altera el resultat dels controls.
+
 ## Tests
 
 Para probarlo en local, abre Docker Desktop y ejecuta desde `backend`:
