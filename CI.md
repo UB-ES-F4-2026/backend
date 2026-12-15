@@ -11,7 +11,7 @@ GitHub Actions pasa el análisis estático (Ruff), construye el backend y ejecut
 | PR hacia `dev` o `release/*` | E2E de Playwright (`e2e-playwright.yml`) | No: la PR sale en rojo, pero `dev` y `release/*` no tienen checks obligatorios |
 | PR hacia `main` | Ruff, tests, origen de la PR y E2E | Sí, «Backend required checks» (Ruff, tests y origen). Los E2E salen en rojo si fallan, pero no son obligatorios |
 
-- Los E2E usan el frontend de la misma rama que el destino de la PR (`dev`, `release/x.y` o `main`). En una PR de `release/*` o `hotfix/*` hacia `main`, si el frontend tiene una rama con el mismo nombre, usan esa: es la combinación que se desplegará. Si el frontend no tiene la rama necesaria, fallan con un mensaje que lo indica.
+- Els E2E proven la branca homònima del frontend, si existeix, en les PR de `feat/*` cap a `dev` i de `release/*` o `hotfix/*` cap a `main`. Així es valida la combinació que s'integrarà. En la resta de casos, o sense feature homònima, proven la branca de destí (`dev`, `release/x.y` o `main`). Si aquesta tampoc existeix, fallen explícitament. En un push sense PR es manté la branca homònima i, si no existeix, es prova `dev` amb un avís; `paired_ref` registra la branca utilitzada. Després dels merges, `dev` es prova contra `dev`. Els push no cancel·len execucions d'altres commits.
 - A `main` solo se llega desde `release/*` o `hotfix/*`. Una PR de `dev` directamente a `main` falla: hay que crear `release/x.y` desde `dev`.
 - Un hotfix sale de `main` y, después de fusionarlo, se lleva también a `dev` con una PR desde `hotfix/*`. Si no, la siguiente release lo desharía.
 - Proteger `dev` y `release/*` con checks obligatorios requiere permisos de administrador del repositorio, que el equipo no tiene.
@@ -29,6 +29,47 @@ docker run --rm -v "$PWD":/io:z -w /io ghcr.io/astral-sh/ruff:0.17.4 check
 En PowerShell, cambia `"$PWD":/io:z` por `"${PWD}:/io"`. Para corregir automáticamente lo que se pueda, añade `--fix` al final; revisa el diff antes de hacer commit.
 
 Si se actualiza la versión de Ruff, cámbiala a la vez en `ci.yml` y aquí.
+
+## Comprovacions de seguretat
+
+Els jobs `dependency-audit` i `secret-scan` formen part de `Backend required
+checks`. El job existent `lint` executa també `ruff check --select S app`:
+no es repeteixen els tests ni s'afegeix un segon linter. Les regles `S`
+analitzen l'aplicació, no els exemples ni els tests. L'única excepció és
+`S606` a `app/start.py`, que executa l'ordre de confiança del contenidor
+sense shell; queda documentada a `ruff.toml`.
+
+- `pip-audit==2.10.1` resol i audita `requirements.txt` amb Python 3.13 en un
+  contenidor temporal. Qualsevol vulnerabilitat coneguda o error de resolució
+  fa fallar el job. L'informe JSON es conserva com a artefacte, també si falla.
+- Gitleaks `8.30.1`, amb imatge fixada per digest, revisa tot l'historial
+  disponible (`fetch-depth: 0`, `--log-opts=--all`) i censura els valors.
+  `.gitleaksignore` només conté empremtes històriques revisades: UUID d'exemple,
+  respostes simulades, una clau publicable i un fals positiu de `curl`.
+  No s'exclouen directoris ni es toleren secrets nous.
+- Els escàners no modifiquen dependències, no reben secrets de GitHub i no
+  s'instal·len a la imatge de l'aplicació. No hi ha `continue-on-error`.
+
+Reproducció des de `backend/` (Bash, Docker en marxa):
+
+```bash
+docker run --rm -v "$PWD:/src:ro" -w /src ghcr.io/astral-sh/ruff:0.17.4 check --no-cache --select S app
+docker run --rm -v "$PWD:/src:ro" -w /src python:3.13-slim-bookworm sh -ec 'pip install --quiet pip-audit==2.10.1 && pip-audit -r requirements.txt --progress-spinner off'
+docker run --rm -v "$PWD:/src:ro" -w /src zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f git /src --redact --log-opts=--all --no-banner --verbose
+```
+
+En un worktree, cal muntar també el directori Git comú i definir `GIT_DIR` i
+`GIT_WORK_TREE` dins del contenidor; la CI fa servir un checkout normal.
+En PowerShell, el muntatge és `"${PWD}:/src:ro"`.
+Qualsevol excepció nova s'ha de justificar i revisar; una credencial real
+exposada requereix revocació, no una excepció. No es canvien les proteccions
+de branca: on `required-checks` és obligatori, aquests controls també ho són.
+
+El panell `qa-reports` recull els estats dels jobs de seguretat i l'artefacte
+`backend-dependency-audit`. El darrer pas de `required-checks` avisa el seu
+workflow `collect.yml`, també si les comprovacions fallen, amb el secret
+existent `QA_REPORTS_TOKEN`. Sense aquest secret l'avís s'omet; es pot llançar
+la recollida manualment. Aquest avís no altera el resultat dels controls.
 
 ## Tests
 
@@ -54,6 +95,8 @@ docker compose -f compose.ci.yaml down --volumes --remove-orphans
 La base de datos de prueba es temporal. Mantén `-f compose.ci.yaml` en los comandos para no tocar el entorno de desarrollo.
 
 ## Tests E2E
+
+Mètriques: l'artefacte `test-metrics-e2e` (`metrics-e2e.json`) porta un cas per test de Playwright. El `duration_seconds` d'un cas és el de l'últim intent (el mateix que els `steps`), no la suma dels reintents; als dos repositoris es calcula igual.
 
 El workflow `E2E Playwright Tests` ejecuta el seed y los tests de Playwright del frontend en cada PR a `dev`. Para reproducirlo en local hay dos opciones.
 
@@ -87,3 +130,5 @@ Para abrirlo desde tu ordenador, con un túnel SSH (la web y la API quedan en ht
 ```bash
 ssh -N -L 8082:127.0.0.1:8082 <usuario>@<servidor>
 ```
+
+Panell de proves: l'últim pas de `ci.yml` (job de comprovacions requerides) i d'`e2e-playwright.yml` avisa el repo `qa-reports` perquè reculli les mètriques de l'execució. Necessita el secret `QA_REPORTS_TOKEN` (token personal amb permís «Actions: escriptura» només sobre `qa-reports`); sense el secret el pas no fa res, i mai fa fallar el job.

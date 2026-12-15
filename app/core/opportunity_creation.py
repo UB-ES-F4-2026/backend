@@ -54,6 +54,7 @@ def create_pending_opportunity(
             user_id=user_id,
             opportunity_id=opportunity.id,
             amount_cents=body.initial_contribution_cents,
+            is_initial=True,
         )
 
     stored_images: list[StoredImage] = []

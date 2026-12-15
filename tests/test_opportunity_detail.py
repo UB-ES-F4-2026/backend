@@ -23,7 +23,7 @@ from app.models.real_estate_opportunity import (
 from app.models.user import User
 
 DETAIL_KEYS = {
-    "id", "type", "status", "title", "description", "location", "cover_image_url", "images",
+    "id", "type", "status", "title", "description", "location", "cover_image_url", "images", "saved",
     "target_amount_cents", "committed_cents", "minimum_contribution_cents",
     "deadline", "date_published", "promoter", "real_estate", "server_time",
 }

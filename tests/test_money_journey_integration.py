@@ -10,6 +10,7 @@ from integration_support import (
     COMMITMENT_NOT_AVAILABLE,
     DETAIL_NOT_AVAILABLE,
     INSUFFICIENT_BALANCE,
+    NO_INVESTMENTS,
     NOT_ACCEPTED,
     IntegrationTestCase,
     opportunity_body,
@@ -87,7 +88,7 @@ class MoneyJourneyTest(IntegrationTestCase):
         mine = self.my_commitments(investor)
         self.assertEqual(
             mine["summary"],
-            {"total_committed_cents": 40_000, "commitments_count": 1, "in_funding_count": 1},
+            {"total_committed_cents": 40_000, "commitments_count": 1, "in_funding_count": 1, **NO_INVESTMENTS},
         )
         (commitment,) = mine["commitments"]
         self.assertEqual(commitment["id"], result["commitment"]["id"])
@@ -158,7 +159,7 @@ class MoneyJourneyTest(IntegrationTestCase):
         mine = self.my_commitments(first)
         self.assertEqual(
             mine["summary"],
-            {"total_committed_cents": 40_000, "commitments_count": 1, "in_funding_count": 0},
+            {"total_committed_cents": 40_000, "commitments_count": 1, "in_funding_count": 0, **NO_INVESTMENTS},
         )
         self.assertEqual(mine["commitments"][0]["opportunity"]["funding_status"], "funded")
         promoted = self.my_opportunities()
@@ -203,7 +204,7 @@ class MoneyJourneyTest(IntegrationTestCase):
         mine = self.my_commitments(self.promoter)
         self.assertEqual(
             mine["summary"],
-            {"total_committed_cents": 500_000, "commitments_count": 1, "in_funding_count": 0},
+            {"total_committed_cents": 500_000, "commitments_count": 1, "in_funding_count": 0, **NO_INVESTMENTS},
         )
         (commitment,) = mine["commitments"]
         self.assertEqual(commitment["amount_cents"], 500_000)

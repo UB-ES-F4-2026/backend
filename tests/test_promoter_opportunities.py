@@ -237,13 +237,20 @@ class EmptyStateTest(PromoterOpportunitiesTestCase):
 
         self.assertEqual(self.get_ok(cookie), {"summary": EMPTY_SUMMARY, "opportunities": []})
 
-    def test_an_entity_with_only_rejected_opportunities_gets_the_empty_state(self):
+    def test_rejected_opportunities_are_listed_but_not_counted(self):
+        """US07.1: el promotor veu la rebutjada, que no és publicada ni pendent de revisió."""
         user_id, cookie = self.create_user()
-        self.create_opportunity(
+        opportunity_id = self.create_opportunity(
             user_id, status=OpportunityStatus.REJECTED, date_published=None, committed_cents=500_00
         )
 
-        self.assertEqual(self.get_ok(cookie), {"summary": EMPTY_SUMMARY, "opportunities": []})
+        body = self.get_ok(cookie)
+
+        self.assertEqual(body["summary"], EMPTY_SUMMARY)
+        self.assertEqual(
+            [(item["id"], item["funding_status"]) for item in body["opportunities"]],
+            [(opportunity_id, "rejected")],
+        )
 
 
 class ListTest(PromoterOpportunitiesTestCase):
@@ -276,6 +283,12 @@ class ListTest(PromoterOpportunitiesTestCase):
                 "committed_cents": 45_100_00,
                 "investors_count": 0,
                 "is_public": True,
+                # En finançament i sense aportacions d'altres inversors: es pot gestionar.
+                "can_manage": True,
+                "can_publish_announcements": True,
+                "acquisition_completed_at": None,
+                "can_distribute": False,
+                "distributed_cents": 0,
             },
         )
 
@@ -354,6 +367,7 @@ class ListTest(PromoterOpportunitiesTestCase):
         self.assertEqual(item["id"], opportunity_id)
         self.assertEqual(item["funding_status"], "rejected")
         self.assertFalse(item["is_public"])
+        self.assertFalse(item["can_publish_announcements"])
 
     def test_a_published_opportunity_without_its_type_data_has_no_public_detail(self):
         user_id, cookie = self.create_user()
@@ -369,12 +383,26 @@ class ListTest(PromoterOpportunitiesTestCase):
         self.assertFalse(item["is_public"])
         self.assertEqual(self.client.get(f"/api/opportunities/{opportunity_id}").status_code, 404)
 
-    def test_never_published_rejected_opportunities_are_not_listed(self):
+    def test_never_published_rejected_opportunities_are_listed_as_rejected(self):
+        """US07.1: la rebutjada en revisió surt amb el seu estat, sense detall públic ni gestió."""
         user_id, cookie = self.create_user()
         published = self.create_opportunity(user_id)
-        self.create_opportunity(user_id, status=OpportunityStatus.REJECTED, date_published=None)
+        rejected = self.create_opportunity(
+            user_id, status=OpportunityStatus.REJECTED, date_published=None
+        )
 
-        self.assertEqual(self.listed_ids(cookie), [published])
+        items = {item["id"]: item for item in self.get_ok(cookie)["opportunities"]}
+
+        self.assertEqual(set(items), {published, rejected})
+        self.assertEqual(
+            (
+                items[rejected]["funding_status"],
+                items[rejected]["is_public"],
+                items[rejected]["can_manage"],
+                items[rejected]["can_publish_announcements"],
+            ),
+            ("rejected", False, False, False),
+        )
 
 
 class InvestorsCountTest(PromoterOpportunitiesTestCase):
@@ -416,7 +444,16 @@ class InvestorsCountTest(PromoterOpportunitiesTestCase):
                 "date_published",
                 "created_at",
                 "is_public",
+                "can_manage",
+                "can_publish_announcements",
+                "acquisition_completed_at",
+                "can_distribute",
+                "distributed_cents",
             },
+        )
+        # Amb inversors externs ja no es pot editar ni cancel·lar.
+        self.assertEqual(
+            [item["can_manage"] for item in body["opportunities"]], [False, False]
         )
         self.assertEqual(set(body), {"summary", "opportunities"})
         # Cap dada dels inversors a la resposta: ni identificadors ni correus.
@@ -517,6 +554,8 @@ class PendingReviewTest(PromoterOpportunitiesTestCase):
         self.assertIsNone(item["date_published"])
         self.assertIsNotNone(item["created_at"])
         self.assertFalse(item["is_public"])
+        # Encara no té inversors a qui informar ni és publicada (US06.3).
+        self.assertFalse(item["can_publish_announcements"])
         self.assertEqual(self.client.get(f"/api/opportunities/{opportunity_id}").status_code, 404)
 
     def test_pending_opportunities_have_their_own_count_and_stay_out_of_the_totals(self):
